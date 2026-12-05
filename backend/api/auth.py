@@ -69,7 +69,9 @@ def _verify_token(token: str) -> dict:
 def get_current_user(
     creds: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
 ) -> str:
-    dev_mode = os.getenv('DEV_MODE', 'true').lower() in ('true', '1')
+    # Unset DEV_MODE means: guest access only while Supabase is not configured.
+    default = 'false' if (SUPABASE_URL or SUPABASE_JWT_SECRET) else 'true'
+    dev_mode = os.getenv('DEV_MODE', default).lower() in ('true', '1')
 
     if dev_mode and (creds is None or not creds.credentials or creds.credentials in ('dev-token', 'mock-token', 'anonymous')):
         return 'dev-user-local'
@@ -102,7 +104,7 @@ def get_current_user(
     except jwt.InvalidTokenError as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=f'Invalid token: {exc}',
+            detail='Invalid token — sign in again',
             headers={'WWW-Authenticate': 'Bearer'},
         )
     except Exception as exc:
@@ -111,7 +113,7 @@ def get_current_user(
         logger.warning(f'JWT verification failed: {exc}')
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=f'Token verification failed: {exc}',
+            detail='Token verification failed',
             headers={'WWW-Authenticate': 'Bearer'},
         )
 

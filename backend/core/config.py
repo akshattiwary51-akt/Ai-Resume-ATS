@@ -52,23 +52,6 @@ SPACY_MODEL_PRIMARY = os.getenv('SPACY_MODEL_PRIMARY', 'en_core_web_md')
 SPACY_MODEL_SECONDARY = os.getenv('SPACY_MODEL_SECONDARY', 'en_core_web_sm')
 SENTENCE_TRANSFORMER_MODEL = os.getenv('SENTENCE_TRANSFORMER_MODEL', 'all-MiniLM-L6-v2')
 
-# ── Scoring configuration ──
-# Component weights — defines the max points for each scoring dimension.
-# These are the ONLY source of truth for scoring weights.
-SCORE_WEIGHTS = {
-    'formatting':       15,
-    'keywords':         20,
-    'content':          15,
-    'skill_validation': 20,
-    'ats_compatibility': 15,
-    'contact':           5,
-    'grammar':          10,
-}
-
-# JD matching blend weights (keyword vs semantic)
-JD_KEYWORD_WEIGHT = float(os.getenv('JD_KEYWORD_WEIGHT', '0.6'))
-JD_SEMANTIC_WEIGHT = float(os.getenv('JD_SEMANTIC_WEIGHT', '0.4'))
-
 # ── External services ──
 SUPABASE_URL        = os.getenv('SUPABASE_URL', '')
 SUPABASE_KEY        = os.getenv('SUPABASE_KEY', '')          # service_role — DB writes

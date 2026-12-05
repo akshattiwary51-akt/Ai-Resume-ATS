@@ -180,6 +180,19 @@ class DetectedSections:
         }
 
 
+_INLINE_HEADING_RE = re.compile(r'^([^:]{3,40}):\s*(\S.*)$')
+_PROSE_RE = re.compile(r'^\W*(?:experience|profile|overview|education|projects?)\s+(?:with|in|of|on)\s', re.IGNORECASE)
+
+
+def classify_line(stripped: str) -> Tuple[Optional[Tuple[str, float]], str]:
+    """Return (heading match or None, content that followed an inline heading)."""
+    if _PROSE_RE.match(stripped):        # e.g. "Experience with Python and Docker."
+        return None, ''
+    inline = _INLINE_HEADING_RE.match(stripped)
+    match = _match_heading(inline.group(1) if inline else stripped)
+    return match, inline.group(2) if match and inline else ''
+
+
 def detect_sections(text: str) -> DetectedSections:
     """Parse *text* into canonical resume sections.
 
@@ -212,7 +225,7 @@ def detect_sections(text: str) -> DetectedSections:
             continue
 
         # Try to match as a heading
-        heading_match = _match_heading(stripped)
+        heading_match, inline_body = classify_line(stripped)
         if heading_match is not None:
             canonical_name, conf = heading_match
             current_section = canonical_name
@@ -221,6 +234,8 @@ def detect_sections(text: str) -> DetectedSections:
                 section_order.append(canonical_name)
             # Use highest confidence if a section appears more than once
             confidence[canonical_name] = max(confidence.get(canonical_name, 0.0), conf)
+            if inline_body:        # "Skills: Python, SQL" keeps its content
+                buckets[canonical_name].append(inline_body)
             continue  # Don't add heading line itself to body
 
         # Regular content line

@@ -3,9 +3,6 @@ import pytest
 from backend.services.ats_scorer import (
     _tier_score,
     _calc_formatting_score,
-    _calc_keywords_score,
-    _calc_content_score,
-    _calc_ats_compatibility_score,
     calculate_overall_score,
     generate_strengths,
 )

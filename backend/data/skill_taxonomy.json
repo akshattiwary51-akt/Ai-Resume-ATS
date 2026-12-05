@@ -51,7 +51,7 @@
     "firebase": {"canonical": "Firebase", "aliases": ["firestore"]}
   },
   "cloud_and_devops": {
-    "docker": {"canonical": "Docker", "aliases": ["dockerfile", "docker-compose", "containerization", "containers"]},
+    "docker": {"canonical": "Docker", "aliases": ["dockerized", "dockerised", "dockerfile", "docker-compose", "containerization", "containers"]},
     "kubernetes": {"canonical": "Kubernetes", "aliases": ["k8s", "k8-s"]},
     "aws": {"canonical": "Amazon Web Services (AWS)", "aliases": ["amazon web services", "aws cloud", "aws ec2", "aws s3", "aws lambda", "aws ecs", "aws eks"]},
     "gcp": {"canonical": "Google Cloud Platform (GCP)", "aliases": ["google cloud", "google cloud platform", "gcp cloud"]},

@@ -72,3 +72,6 @@ frontend/.streamlit/secrets.toml
 .coverage
 htmlcov/
 .mypy_cache/
+
+# ── Local development data (contains resume text) ──
+backend/local_data/

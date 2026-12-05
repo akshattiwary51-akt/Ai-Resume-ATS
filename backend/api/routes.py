@@ -4,6 +4,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 
 from backend.api.auth import get_current_user
+from backend.core.config import MAX_FILE_SIZE_BYTES
 from backend.models.schemas import (
     AnalysisResponse,
     ComponentScores,
@@ -35,7 +36,8 @@ def _clean(text: str) -> str:
 async def analyze_resume(
     request: Request,
     resume: UploadFile = File(..., description='Resume file — PDF or DOCX, max 5 MB'),
-    job_description: str = Form('', description='Job description text (optional)'),
+    job_description: str = Form('', max_length=20000, description='Job description text (optional)'),
+    job_title: str = Form('', max_length=200, description='Target job title (optional)'),
     user_id: str = Depends(get_current_user),
 ):
     warnings: List[str] = []
@@ -46,8 +48,10 @@ async def analyze_resume(
 
 
     try:
-        file_bytes = await resume.read()
         filename   = resume.filename or 'resume'
+        # Read at most one byte past the limit so oversized uploads are rejected
+        # by validation without loading the whole file.
+        file_bytes = await resume.read(MAX_FILE_SIZE_BYTES + 1)
 
         from backend.services.resume_parser import (
             FileParsingError,
@@ -56,18 +60,18 @@ async def analyze_resume(
         )
 
         resume_text, _metadata = parse_resume_file(file_bytes, filename)
-        logger.info(f"Parsed '{filename}': {len(resume_text)} chars extracted")
+        logger.info('Parsed upload: %d chars extracted', len(resume_text))
 
     except FileValidationError as val_err:
         user_msg = getattr(val_err, 'user_message', str(val_err))
-        logger.warning(f"File validation failed for '{filename}': {user_msg}")
+        logger.warning(f'File validation failed: {user_msg}')
         raise HTTPException(
             status_code=400,
             detail=user_msg,
         )
     except FileParsingError as parse_err:
         user_msg = getattr(parse_err, 'user_message', str(parse_err))
-        logger.warning(f"File parsing failed for '{filename}': {user_msg}")
+        logger.warning(f'File parsing failed: {user_msg}')
         raise HTTPException(
             status_code=422,
             detail=user_msg,
@@ -90,16 +94,14 @@ async def analyze_resume(
             job_description=job_description
         )
     except Exception as exc:
-        logger.error(f'Full analysis pipeline failed: {exc}')
-        raise HTTPException(status_code=500, detail=f'Analysis pipeline failed: {exc}')
-
-    from backend.models.schemas import ComponentScores
+        logger.error(f'Full analysis pipeline failed: {type(exc).__name__}', exc_info=True)
+        raise HTTPException(status_code=500, detail='Analysis failed. Please try again.')
 
     #Extract jd_comparison details
     jd_comparison_result = None
     if result.get('jd_comparison'):
         jd_comparison_result = JDComparison(
-            match_percentage=round(float(result['jd_comparison'].get('match_percentage', 0.0)), 1),
+            match_percentage=result['jd_comparison'].get('match_percentage'),
             semantic_similarity=round(float(result['jd_comparison'].get('semantic_similarity', 0.0)), 3),
             matched_keywords=result['jd_comparison'].get('matched_keywords', [])[:20],
             missing_keywords=result['jd_comparison'].get('missing_keywords', [])[:15],
@@ -133,7 +135,15 @@ async def analyze_resume(
 
         # Retro-compatibility fields
         ats_score=result['ats_score'],
-        keyword_match=jd_comparison_result.match_percentage if jd_comparison_result else 0.0,
+        keyword_match=result.get('keyword_match'),
+        scoring_version=result['scoring_version'],
+        score_band=result['score_band'],
+        score_breakdown=result['score_breakdown'],
+        job_match=result['job_match'],
+        weight_coverage=result['weight_coverage'],
+        disclaimer=result['disclaimer'],
+        not_assessed=result['not_assessed'],
+        privacy_warnings=result['privacy_warnings'],
         missing_keywords=result.get('missing_keywords', []),
         matched_keywords=result.get('matched_keywords', []),
         skills=list(result.get('skills', [])[:20]),
@@ -147,7 +157,7 @@ async def analyze_resume(
 
     try:
         from backend.database.supabase_db import save_analysis
-        await save_analysis(user_id, filename, result)
+        await save_analysis(user_id, filename, result, job_title=job_title.strip() or None)
     except Exception as exc:
         logger.warning(f'History save failed (non-blocking): {exc}')
 
@@ -170,7 +180,7 @@ async def get_history(user_id: str = Depends(get_current_user)):
         return await get_user_history(user_id)
     except Exception as exc:
         logger.error(f'History fetch failed: {exc}')
-        raise HTTPException(status_code=500, detail=f'Could not load history: {exc}')
+        raise HTTPException(status_code=500, detail='Could not load history.')
 
 
 @router.delete('/history/{analysis_id}')
@@ -189,7 +199,7 @@ async def delete_history_entry(
         raise
     except Exception as exc:
         logger.error(f'History delete failed: {exc}')
-        raise HTTPException(status_code=500, detail=f'Could not delete: {exc}')
+        raise HTTPException(status_code=500, detail='Could not delete the analysis.')
     
 
 @router.post('/generate-pdf')
@@ -204,19 +214,14 @@ async def generate_pdf(
     try:
         html_docs = generate_html_reports(data.model_dump())
         pdf_bytes = generate_combined_pdf(html_docs)
+    except Exception:
+        logger.exception('PDF report generation failed')
+        raise HTTPException(status_code=500, detail='Could not generate the PDF report.')
 
-        return Response(
-            content=pdf_bytes,
-            media_type="application/pdf",
-            headers={
-                "Content-Disposition": "attachment; filename=ats_report.pdf"
-            }
-        )
-    except Exception as exc:
-        logger.exception("File parsing failed")
-    raise HTTPException(
-        status_code=422,
-        detail=f"Could not read or parse the resume: {exc}",
+    return Response(
+        content=pdf_bytes,
+        media_type='application/pdf',
+        headers={'Content-Disposition': 'attachment; filename=ats_report.pdf'},
     )
 
 @router.get('/history/{analysis_id}/pdf')
@@ -248,7 +253,7 @@ async def generate_history_pdf(
         )
     except Exception as e:
         logger.error(f'Failed to generate PDF for history: {e}')
-        raise HTTPException(status_code=500, detail=f"Failed to generate PDF: {e}")
+        raise HTTPException(status_code=500, detail='Could not generate the PDF report.')
 
 
 @router.post('/rewrite-bullet', response_model=RewriteBulletResponse, tags=['AI Enhancement'])
@@ -266,7 +271,7 @@ async def rewrite_bullet_endpoint(
         )
     except Exception as exc:
         logger.error(f"Bullet rewrite failed: {exc}")
-        raise HTTPException(status_code=500, detail=f"Failed to rewrite bullet: {exc}")
+        raise HTTPException(status_code=500, detail='Could not rewrite the bullet.')
 
 
 @router.post('/generate-cover-letter', response_model=CoverLetterResponse, tags=['AI Enhancement'])
@@ -287,7 +292,7 @@ async def cover_letter_endpoint(
         )
     except Exception as exc:
         logger.error(f"Cover letter generation failed: {exc}")
-        raise HTTPException(status_code=500, detail=f"Failed to generate cover letter: {exc}")
+        raise HTTPException(status_code=500, detail='Could not generate the cover letter.')
 
 
 @router.post('/interview-prep', response_model=InterviewPrepResponse, tags=['AI Enhancement'])
@@ -305,7 +310,7 @@ async def interview_prep_endpoint(
         )
     except Exception as exc:
         logger.error(f"Interview prep generation failed: {exc}")
-        raise HTTPException(status_code=500, detail=f"Failed to generate interview prep: {exc}")
+        raise HTTPException(status_code=500, detail='Could not generate interview preparation.')
 
 
 @router.get('/skill-taxonomy', tags=['Taxonomy'])

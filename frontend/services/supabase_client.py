@@ -42,6 +42,10 @@ def _missing_config() -> str | None:
     return None
 
 
+def is_configured() -> bool:
+    return _missing_config() is None
+
+
 @st.cache_resource
 def get_client() -> Client | None:
     """Cached singleton — preserves PKCE state across Streamlit reruns."""

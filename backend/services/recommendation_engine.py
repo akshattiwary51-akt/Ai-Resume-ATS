@@ -423,24 +423,12 @@ def get_recommendation_summary(recommendations_result: Dict) -> str:
     total       = recommendations_result.get('total_count', 0)
     critical    = len(recommendations_result.get('critical_recommendations', []))
     high        = len(recommendations_result.get('high_recommendations', []))
-    improvement = recommendations_result.get('estimated_improvement', 0.0)
 
     if total == 0:
         return 'Excellent! No major recommendations. Your resume is well-optimized.'
 
     if critical > 0:
-        return (
-            f'Found {total} recommendation(s) including {critical} critical issue(s). '
-            f'Addressing these could improve your score by up to {improvement:.0f} points.'
-        )
-    elif high > 0:
-        return (
-            f'Found {total} recommendation(s) including {high} high-priority item(s). '
-            f'Addressing these could improve your score by up to {improvement:.0f} points.'
-        )
-    else:
-        return (
-            f'Found {total} recommendation(s) for improvement. '
-            f'Addressing these could improve your score by up to {improvement:.0f} points.'
-        )
-
+        return f'Found {total} recommendation(s) including {critical} critical issue(s).'
+    if high > 0:
+        return f'Found {total} recommendation(s) including {high} high-priority item(s).'
+    return f'Found {total} recommendation(s) for improvement.'

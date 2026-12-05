@@ -11,6 +11,11 @@ import logging
 from typing import Dict, List, Optional
 
 from backend.services.section_detector import detect_sections, DetectedSections
+from backend.services.scoring_engine import (
+    ACTION_VERBS, BULLET_RE, STOPWORDS, join_wrapped_lines, parse_jd_requirements,
+)
+from backend.services.skill_taxonomy import extract_skills_from_text
+from backend.utils.dates import DATE_RANGE_RE, range_to_interval
 
 logger = logging.getLogger('ats_resume_scorer')
 
@@ -194,37 +199,8 @@ def _detect_sections(text: str) -> Dict[str, str]:
 
 
 def _extract_skills_deterministic(text: str) -> List[str]:
-    """Extract skills from the skills section using common patterns."""
-    # Look for comma-separated or pipe-separated skill lists
-    skills = set()
-
-    # Common tech skills to look for
-    tech_terms = [
-        'python', 'java', 'javascript', 'typescript', 'c\\+\\+', 'c#', 'ruby', 'go',
-        'rust', 'swift', 'kotlin', 'php', 'scala', 'r', 'matlab',
-        'react', 'angular', 'vue', 'next\\.js', 'node\\.js', 'express',
-        'django', 'flask', 'fastapi', 'spring', 'spring boot',
-        'docker', 'kubernetes', 'aws', 'azure', 'gcp', 'terraform',
-        'postgresql', 'mysql', 'mongodb', 'redis', 'elasticsearch',
-        'git', 'jenkins', 'ci/cd', 'linux', 'bash',
-        'machine learning', 'deep learning', 'nlp', 'computer vision',
-        'tensorflow', 'pytorch', 'scikit-learn', 'pandas', 'numpy',
-        'html', 'css', 'sass', 'tailwind', 'bootstrap',
-        'rest api', 'graphql', 'grpc', 'microservices',
-        'agile', 'scrum', 'jira', 'confluence',
-        'sql', 'nosql', 'firebase', 'supabase',
-    ]
-
-    text_lower = text.lower()
-    for term in tech_terms:
-        if re.search(r'\b' + term + r'\b', text_lower):
-            # Capitalize properly
-            match = re.search(r'\b' + term + r'\b', text_lower)
-            if match:
-                original = text[match.start():match.end()]
-                skills.add(original.strip())
-
-    return sorted(skills)
+    """Skills found in the text, using the shared taxonomy (canonical names)."""
+    return sorted({r['name'] for r in extract_skills_from_text(text)})
 
 
 def _extract_action_verbs(text: str) -> List[str]:
@@ -244,20 +220,88 @@ def _extract_action_verbs(text: str) -> List[str]:
 
 
 def _extract_keywords(text: str) -> List[str]:
-    """Extract important keywords/noun phrases from text."""
-    # Simple keyword extraction: capitalized multi-word phrases and tech terms
-    keywords = set()
-
-    # Find capitalized phrases (potential proper nouns / technologies)
-    for match in re.finditer(r'\b[A-Z][a-zA-Z]*(?:\s+[A-Z][a-zA-Z]*)*\b', text):
-        phrase = match.group().strip()
-        if 2 <= len(phrase) <= 40 and len(phrase.split()) <= 4:
-            keywords.add(phrase)
-
-    # Also pick up skills as keywords
-    keywords.update(_extract_skills_deterministic(text))
-
+    """Skills plus capitalised phrases, never spanning lines."""
+    keywords = set(_extract_skills_deterministic(text))
+    for line in text.split('\n'):
+        for match in re.finditer(r'\b[A-Z][a-zA-Z]*(?:[ \t]+[A-Z][a-zA-Z]*){0,3}\b', line):
+            phrase = match.group()
+            if 3 <= len(phrase) <= 40 and phrase.lower() not in STOPWORDS and phrase.split()[0].lower() not in ACTION_VERBS:
+                keywords.add(phrase)
     return sorted(keywords)[:50]
+
+
+def _split_entries(section: str) -> List[Dict]:
+    """Group a section into entries: a heading line followed by its statements."""
+    entries: List[Dict] = []
+    for line in join_wrapped_lines(section):
+        stripped = line.strip()
+        if not stripped:
+            continue
+        bullet = bool(BULLET_RE.match(line))
+        body = BULLET_RE.sub('', stripped).strip()
+        first = body.split()[0].lower().strip('.,:') if body else ''
+        dated = DATE_RANGE_RE.search(body)
+        is_statement = bullet or (not dated and (first in ACTION_VERBS or body.endswith('.')))
+        if is_statement and entries:
+            entries[-1]['lines'].append(body)
+        elif dated and entries and not entries[-1]['lines'] and not entries[-1]['dates']:
+            entries[-1]['dates'] = dated
+            entries[-1]['heading'] += ' | ' + DATE_RANGE_RE.sub('', body)
+        else:
+            entries.append({'heading': DATE_RANGE_RE.sub('', body), 'dates': dated,
+                            'lines': [body] if is_statement else []})
+    for entry in entries:
+        entry['heading'] = re.sub(r'\(\s*\)', '', entry['heading']).strip(' ,|-–—')
+    return entries
+
+
+_ROLE_RE = re.compile(
+    r'\b(?:engineer|developer|intern|analyst|manager|consultant|designer|lead|scientist|'
+    r'architect|associate|officer|accountant|specialist|administrator|trainee)\b', re.IGNORECASE)
+
+
+def _experience_entries(section: str) -> List[Dict]:
+    result = []
+    for entry in _split_entries(section):
+        parts = [p.strip() for p in re.split(r'\s+at\s+|\s*[,|@–—]\s*|\s+-\s+', entry['heading']) if p.strip()]
+        # Header order varies; a role word identifies the title when there is one.
+        title = next((p for p in parts if _ROLE_RE.search(p)), parts[0] if parts else '')
+        others = [p for p in parts if p != title]
+        dates = entry['dates']
+        interval = range_to_interval(dates.group(1), dates.group(2)) if dates else None
+        result.append({
+            'job_title': title,
+            'company': others[0] if others else '',
+            'start_date': dates.group(1) if dates else '',
+            'end_date': dates.group(2) if dates else '',
+            'duration_months': interval[1] - interval[0] if interval else 0,
+            'description': '\n'.join(entry['lines']),
+        })
+    return result
+
+
+def _project_entries(section: str) -> List[Dict]:
+    return [{
+        'title': entry['heading'],
+        'description': '\n'.join(entry['lines']),
+        'technologies': _extract_skills_deterministic(entry['heading'] + '\n' + '\n'.join(entry['lines'])),
+    } for entry in _split_entries(section)]
+
+
+def _education_entries(section: str) -> List[Dict]:
+    result = []
+    for line in section.split('\n'):
+        body = BULLET_RE.sub('', line).strip()
+        if not body:
+            continue
+        year = re.findall(r'(?:19|20)\d{2}', body)
+        parts = [p.strip() for p in re.split(r'\s*[,|–—]\s*|\s+-\s+', body) if p.strip()]
+        if re.search(r'b\.?\s?tech|b\.?\s?e\b|b\.?\s?sc|m\.?\s?tech|m\.?\s?sc|bachelor|master|ph\.?d|diploma|bca|mca|mba|degree',
+                     body, re.IGNORECASE) or not result:
+            result.append({'degree': parts[0] if parts else body,
+                           'institution': parts[1] if len(parts) > 1 else '',
+                           'year': year[-1] if year else ''})
+    return result
 
 
 def parse_resume_deterministic(raw_text: str) -> Dict:
@@ -299,10 +343,11 @@ def parse_resume_deterministic(raw_text: str) -> Dict:
         'github': github_match.group() if github_match else None,
         'professional_summary': summary_text,
         'skills': skills,
-        'experience': [],  # Basic extraction without LLM
-        'education': [],
-        'certifications': [],
-        'projects': [],
+        'experience': _experience_entries(sections.get('experience', '')),
+        'education': _education_entries(sections.get('education', '')),
+        'certifications': [BULLET_RE.sub('', l).strip()
+                           for l in sections.get('certifications', '').split('\n') if l.strip()],
+        'projects': _project_entries(sections.get('projects', '')),
         'action_verbs': action_verbs,
         'keywords': keywords,
         '_parsed_by': 'deterministic',
@@ -498,17 +543,16 @@ def parse_job_description(raw_text: str) -> Dict:
 
 
 def _parse_jd_deterministic(raw_text: str) -> Dict:
-    """Basic JD parsing using keyword extraction. No LLM needed."""
-    skills = _extract_skills_deterministic(raw_text)
-    keywords = _extract_keywords(raw_text)
-
+    """JD parsing without an LLM, using the same rules the scorer uses."""
+    requirements = parse_jd_requirements(raw_text)
     return _validate_jd_result({
         'job_title': '',
-        'required_skills': skills,
-        'preferred_skills': [],
-        'experience_required': '',
+        'required_skills': requirements['required_skills'],
+        'preferred_skills': requirements['preferred_skills'],
+        'experience_required': (f"{requirements['years_required']} years"
+                                if requirements['years_required'] else ''),
         'education_required': '',
         'key_responsibilities': [],
-        'keywords': keywords,
+        'keywords': requirements['required_skills'] + requirements['preferred_skills'] + requirements['keywords'],
         '_parsed_by': 'deterministic',
     })

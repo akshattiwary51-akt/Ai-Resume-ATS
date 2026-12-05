@@ -71,8 +71,8 @@ def _render_upload_area(analysis_mode: str):
         st.markdown("### 📄 Upload Resume")
         resume_file = st.file_uploader(
             "Choose your resume file",
-            type=["pdf", "doc", "docx"],
-            help="Supported: PDF, DOC, DOCX (max 5 MB)",
+            type=["pdf", "docx", "txt"],
+            help="Supported: PDF, DOCX, TXT (max 5 MB)",
             key="resume_upload",
         )
         if resume_file:
@@ -172,6 +172,8 @@ def render() -> None:
         horizontal=True,
     )
 
+    job_title = st.text_input("Target job title (optional, saved with your history)", max_chars=200)
+
     st.markdown("---")
 
     resume_file, jd_file, jd_text = _render_upload_area(analysis_mode)
@@ -213,6 +215,7 @@ def render() -> None:
                 resume_file=resume_file,
                 access_token=access_token,
                 job_description=job_description,
+                job_title=job_title,
             )
     except requests.RequestException as exc:
         _show_backend_error(exc)

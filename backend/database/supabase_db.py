@@ -32,19 +32,20 @@ async def save_analysis(
         if hasattr(o, 'model_dump'):
             return o.model_dump()
         return str(o)
-    serializable_result = json.loads(json.dumps(analysis_result, default=_json_default))
+    stored = {k: v for k, v in analysis_result.items() if k != "parsed_resume"}
+    parsed = analysis_result.get("parsed_resume") or {}
+    stored["parsed_resume"] = {k: v for k, v in parsed.items() if not k.startswith("_")}
+    serializable_result = json.loads(json.dumps(stored, default=_json_default))
 
-    # Infer job title dynamically
-    parsed_exp = serializable_result.get("parsed_resume", {}).get("experience", [])
-    first_role = parsed_exp[0].get("job_title") if isinstance(parsed_exp, list) and len(parsed_exp) > 0 and isinstance(parsed_exp[0], dict) else None
-    inferred_title = job_title or serializable_result.get("job_title") or first_role or "Resume Analysis"
+    # The target title is what the user supplied; a past role on the resume is not it.
+    target_title = job_title or "Resume Analysis"
 
     doc = {
         "user_id": user_id,
         "filename": filename,
-        "job_title": inferred_title,
+        "job_title": target_title,
         "ats_score": serializable_result.get("ats_score", 0),
-        "keyword_match": serializable_result.get("keyword_match", 0),
+        "keyword_match": serializable_result.get("keyword_match") or 0,
         "missing_keywords": serializable_result.get("missing_keywords", []),
         "created_at": datetime.now(timezone.utc).isoformat(),
         "analysis_result": serializable_result,
@@ -89,9 +90,7 @@ async def get_user_history(user_id: str) -> List[Dict]:
             results = []
             for doc in docs:
                 analysis_res = doc.get("analysis_result", {})
-                parsed_exp = analysis_res.get("parsed_resume", {}).get("experience", [])
-                first_role = parsed_exp[0].get("job_title") if isinstance(parsed_exp, list) and len(parsed_exp) > 0 and isinstance(parsed_exp[0], dict) else None
-                resolved_title = doc.get("job_title") or first_role or "Resume Analysis"
+                resolved_title = doc.get("job_title") or "Resume Analysis"
 
                 results.append({
                     "id": str(doc.get("id")),

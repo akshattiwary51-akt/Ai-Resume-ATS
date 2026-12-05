@@ -47,6 +47,14 @@ if (
         st.session_state.user_email    = result["email"]
         st.rerun()
 
+# Local development without Supabase: use the backend's guest token. The backend
+# only accepts it when its own guest mode is on.
+from frontend.services import supabase_client as _auth
+
+if not _auth.is_configured() and not st.session_state.access_token:
+    st.session_state.access_token = "dev-token"
+    st.session_state.user_email = "local guest"
+
 #Load custom CSS
 def load_css():
     try:
@@ -74,6 +82,14 @@ with st.sidebar:
         st.session_state.current_view = 'scorer'
         st.rerun()
     
+    if st.button("✨ Resume Optimizer", use_container_width=True):
+        st.session_state.current_view = 'optimizer'
+        st.rerun()
+    
+    if st.button("🧭 Career Tools", use_container_width=True):
+        st.session_state.current_view = 'career'
+        st.rerun()
+    
     if st.button("📊 History", use_container_width=True):
         st.session_state.current_view = 'history'
         st.rerun()
@@ -90,7 +106,7 @@ with st.sidebar:
     if st.session_state.access_token:
         # Signed-in state: show email + sign-out button.
         st.caption(f"Signed in as **{st.session_state.user_email}**")
-        if st.button("Sign out", use_container_width=True):
+        if supabase_client.is_configured() and st.button("Sign out", use_container_width=True):
             supabase_client.sign_out()
             for k in ("access_token", "refresh_token", "user_id", "user_email"):
                 st.session_state[k] = None
@@ -165,6 +181,14 @@ elif st.session_state.current_view == 'scorer':
     # Import and render scorer page
     from frontend.views import scorer
     scorer.render()
+
+elif st.session_state.current_view == 'optimizer':
+    from frontend.views import optimizer
+    optimizer.render()
+
+elif st.session_state.current_view == 'career':
+    from frontend.views import career
+    career.render()
 
 elif st.session_state.current_view == 'history':
     # Import and render history page

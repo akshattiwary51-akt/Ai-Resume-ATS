@@ -210,20 +210,28 @@
         </div>
         {% if interpretation %}
         <div class="score-interpretation">{{ interpretation }}</div>
-        {% else %}
-            {% if overall_score >= 80 %}
-            <div class="score-interpretation">Great! Your resume should perform well with most ATS systems.</div>
-            {% elif overall_score >= 60 %}
-            <div class="score-interpretation">Good start. A few improvements will significantly boost your score.</div>
-            {% else %}
-            <div class="score-interpretation">Your resume needs work before applying. Follow the recommendations.</div>
-            {% endif %}
         {% endif %}
     </div>
 
     <!-- ── Score Breakdown ── -->
     <h2>Score Breakdown</h2>
 
+    {% if score_breakdown %}
+    {% for c in score_breakdown %}
+    <div class="breakdown-row">
+        <div class="breakdown-label">
+            {{ c.label }}
+            <span class="breakdown-sublabel">Weight {{ "%.0f" | format(c.effective_weight * 100) }}% · contributes {{ "%.1f" | format(c.contribution) }} points</span>
+        </div>
+        <div class="breakdown-bar-wrap">
+            <div class="breakdown-bar-fill {{ 'bar-green' if (c.score or 0) >= 75 else ('bar-amber' if (c.score or 0) >= 50 else 'bar-red') }}" style="width: {{ c.score or 0 }}%;"></div>
+        </div>
+        <div class="breakdown-score">{% if c.status == 'available' %}{{ "%.0f" | format(c.score) }}/100{% else %}n/a{% endif %}</div>
+    </div>
+    {% for d in c.deductions %}<div style="font-size:11px;color:#64748b;margin:0 0 4px 0;">{{ d }}</div>{% endfor %}
+    {% endfor %}
+    {% else %}
+    {# Analyses saved before scoring version 2.0 #}
     {% set rows = [
         ('Formatting',          component_scores.formatting,        20, component_pct.formatting,        'Structure, section headers, bullet points'),
         ('Keywords & Skills',   component_scores.keywords,          25, component_pct.keywords,          'Keyword density and relevance'),
@@ -245,6 +253,21 @@
         <div class="breakdown-score">{{ "%.0f" | format(score) }}/{{ max_score }}</div>
     </div>
     {% endfor %}
+    {% endif %}
+
+    {% if job_match %}
+    <h2>Job Match (scored separately)</h2>
+    {% if job_match.score is not none %}
+    <p style="font-size:14px;"><strong>{{ "%.0f" | format(job_match.score) }}/100</strong></p>
+    {% for c in job_match.components %}
+    <div style="font-size:12px;margin-bottom:4px;">{{ c.label }}: {% if c.status == 'available' %}{{ "%.0f" | format(c.score) }}/100{% else %}not assessed ({{ c.evidence | join('; ') }}){% endif %}</div>
+    {% endfor %}
+    {% else %}
+    <p style="font-size:12px;">{{ job_match.unavailable_reason }}</p>
+    {% endif %}
+    {% endif %}
+
+    <p style="font-size:11px;color:#64748b;margin-top:18px;">{{ disclaimer }}</p>
 
     <!-- ── Strengths ── -->
     <h2>Strengths</h2>

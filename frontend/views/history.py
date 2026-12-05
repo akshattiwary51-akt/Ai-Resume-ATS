@@ -1,6 +1,7 @@
 import requests
 import streamlit as st
 
+from frontend.components.score_display import LEGACY_COMPONENTS
 from frontend.services import api_client
 
 
@@ -47,20 +48,22 @@ def render() -> None:
         component_scores = analysis.get("component_scores", {}) or {}
         jd_comparison = analysis.get("jd_comparison") or analysis.get("jd_match_analysis")
 
-        with st.expander(f"📄 {filename} — Score: {ats_score:.0f}/100 — {created_at}"):
-            c1, c2, c3 = st.columns(3)
-            with c1:
-                st.metric("Overall", f"{ats_score:.0f}/100")
-                st.metric("Formatting", f"{component_scores.get('formatting', 0):.0f}/20")
-            with c2:
-                st.metric("Keywords", f"{component_scores.get('keywords', 0):.0f}/25")
-                st.metric("Content", f"{component_scores.get('content', 0):.0f}/25")
-            with c3:
-                st.metric("Skill Validation", f"{component_scores.get('skill_validation', 0):.0f}/15")
-                st.metric("ATS Compatibility", f"{component_scores.get('ats_compatibility', 0):.0f}/15")
+        with st.expander(f"📄 {filename} · {entry.get('job_title') or 'Resume Analysis'} — Score: {ats_score:.0f}/100 — {created_at}"):
+            st.metric("Overall", f"{ats_score:.0f}/100")
+            breakdown = analysis.get("score_breakdown") or []
+            if breakdown:
+                cols = st.columns(3)
+                for i, item in enumerate(breakdown):
+                    value = "n/a" if item.get("score") is None else f"{item['score']:.0f}/100"
+                    cols[i % 3].metric(item["label"], value)
+            else:
+                st.caption("Saved with an older scoring version; not directly comparable.")
+                cols = st.columns(3)
+                for i, (label, key, maximum) in enumerate(LEGACY_COMPONENTS):
+                    cols[i % 3].metric(label, f"{float(component_scores.get(key) or 0):.0f}/{maximum}")
 
-            if jd_comparison:
-                st.markdown(f"**JD Match:** {jd_comparison.get('match_percentage', 0):.0f}%")
+            if jd_comparison and jd_comparison.get("match_percentage") is not None:
+                st.markdown(f"**JD Match:** {jd_comparison['match_percentage']:.0f}%")
 
             entry_id = entry.get("id")
             if entry_id:

@@ -3,13 +3,13 @@ from pydantic import BaseModel
 
 class ComponentScores(BaseModel):
     formatting: float
-    keywords: float
+    keywords: Optional[float] = None   # job match only; null without a job description
     content: float
     skill_validation: float
     ats_compatibility: float
 
 class JDComparison(BaseModel):
-    match_percentage: float
+    match_percentage: Optional[float] = None   # null when it cannot be assessed
     semantic_similarity: float
     matched_keywords: List[str]
     missing_keywords: List[str]
@@ -36,6 +36,33 @@ class IssueDetail(BaseModel):
     action_items: List[str] = []
     example_improvement: str
 
+class ScoreComponent(BaseModel):
+    component: str
+    label: str
+    score: Optional[float] = None
+    max_score: int = 100
+    weight: float = 0.0              # configured weight
+    effective_weight: float = 0.0    # after excluding unavailable components
+    contribution: float = 0.0
+    status: str                      # 'available' | 'unavailable'
+    evidence: List[str] = []
+    deductions: List[str] = []
+    suggestions: List[str] = []
+
+
+class JobMatch(BaseModel):
+    score: Optional[float] = None
+    score_band: Optional[str] = None
+    unavailable_reason: Optional[str] = None
+    weight_coverage: float = 0.0
+    components: List[ScoreComponent] = []
+    requirements: Dict[str, Any] = {}
+    matched_skills: List[str] = []
+    missing_skills: List[str] = []
+    matched_keywords: List[str] = []
+    missing_keywords: List[str] = []
+
+
 class AnalysisResponse(BaseModel):
     ATS_score: float
     component_scores: ComponentScores
@@ -45,7 +72,15 @@ class AnalysisResponse(BaseModel):
     skill_validation_details: Optional[SkillValidationDetails] = None
 
     ats_score: float
-    keyword_match: float = 0.0
+    keyword_match: Optional[float] = None
+    scoring_version: str = "1.0"
+    score_band: str = ""
+    score_breakdown: List[ScoreComponent] = []
+    job_match: Optional[JobMatch] = None
+    weight_coverage: float = 0.0
+    disclaimer: str = ""
+    not_assessed: List[str] = []
+    privacy_warnings: List[str] = []
     missing_keywords: List[str] = []
     matched_keywords: List[str] = []
     suggestions: List[str] = []
@@ -85,7 +120,8 @@ class CoverLetterRequest(BaseModel):
 
 class CoverLetterResponse(BaseModel):
     cover_letter: str
-    _source: str = "deterministic"
+    source: str = "deterministic"
+    warnings: List[str] = []
 
 
 class InterviewPrepRequest(BaseModel):

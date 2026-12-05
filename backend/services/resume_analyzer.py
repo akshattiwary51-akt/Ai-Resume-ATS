@@ -1,4 +1,5 @@
 # pyrefly: ignore [missing-import]
+import logging
 from typing import Dict, List, Optional
 
 try:
@@ -12,8 +13,9 @@ except ImportError:
     SentenceTransformer = None
 
 from backend.models.schemas import IssueDetail
-from backend.services.groq_parser import parse_resume, parse_job_description
-from backend.services.jd_matcher import compare_resume_with_jd
+from backend.services.groq_parser import parse_resume, parse_resume_deterministic
+from backend.services.jd_matcher import calculate_semantic_similarity
+from backend.utils.dates import total_months
 from backend.services.feedback_engine import analyze_issues, generate_issues_summary
 from backend.services.ats_scorer import calculate_overall_score, validate_skills_with_projects
 from backend.services.section_detector import DetectedSections
@@ -25,23 +27,20 @@ def analyze_full_resume(
     embedder: Optional[object] = None,
     job_description: Optional[str] = None,
 ) -> Dict:
-    import logging
     logger = logging.getLogger('ats_resume_scorer')
     parsed_resume = parse_resume(resume_text)
-    logger.info(f"Groq parsed summary: {parsed_resume.get('professional_summary', '')[:100]!r}")
-    logger.info(f"Groq parsed skills count: {len(parsed_resume.get('skills', []))}")
-    logger.info(f"Groq parsed experience count: {len(parsed_resume.get('experience', []))}")
+    # Counts only: resume content must never reach the logs.
+    logger.info('Parsed resume: %d skills, %d experience entries',
+                len(parsed_resume.get('skills', [])), len(parsed_resume.get('experience', [])))
 
     skills          = parsed_resume.get('skills', [])
     projects        = parsed_resume.get('projects', [])
     keywords        = parsed_resume.get('keywords', [])
     action_verbs    = parsed_resume.get('action_verbs', [])
 
-    experience_months = sum(
-        int(e.get('duration_months', 0))
-        for e in parsed_resume.get('experience', [])
-        if isinstance(e, dict)
-    )
+    detected_sections_obj = parsed_resume.get('_detected_sections')
+    experience_text = detected_sections_obj.get_section('experience', '') if detected_sections_obj else ''
+    experience_months = total_months(experience_text) or 0
 
     contact_info = {
         'email':     parsed_resume.get('email'),
@@ -50,7 +49,6 @@ def analyze_full_resume(
         'github':    parsed_resume.get('github'),
         'portfolio': None,
     }
-    detected_sections_obj = parsed_resume.get('_detected_sections')
     skill_validation = validate_skills_with_projects(
         skills=skills,
         projects=projects,
@@ -58,25 +56,6 @@ def analyze_full_resume(
         embedder=embedder,
         detected_sections=detected_sections_obj,
     )
-
-    jd_comparison_result = None
-    jd_keywords = None
-    if job_description and job_description.strip():
-        parsed_jd = parse_job_description(job_description.strip())
-        jd_keywords = list(set(
-            parsed_jd.get('keywords', []) +
-            parsed_jd.get('required_skills', []) +
-            parsed_jd.get('preferred_skills', [])
-        ))
-        jd_comparison_result = compare_resume_with_jd(
-            resume_text=resume_text,
-            resume_keywords=keywords,
-            resume_skills=skills,
-            jd_text=job_description.strip(),
-            jd_keywords=jd_keywords,
-            embedder=embedder,
-            nlp=nlp,
-        )
 
     from backend.utils.file_utils import get_default_grammar_results
     from backend.services.ats_scorer import detect_location_info
@@ -93,18 +72,44 @@ def analyze_full_resume(
         from backend.utils.file_utils import get_default_location_results
         location_results = get_default_location_results()
 
+    # Scores must not depend on the LLM, so they use their own deterministic
+    # skill evidence. `skill_validation` above is what the user is shown.
+    deterministic = parse_resume_deterministic(resume_text)
+    scoring_validation = validate_skills_with_projects(
+        skills=deterministic['skills'],
+        projects=deterministic['projects'],
+        experience_entries=deterministic['experience'],
+        embedder=embedder,
+        detected_sections=deterministic['_detected_sections'],
+    )
+    if parsed_resume.get('_parsed_by') != 'deterministic':
+        skill_validation = scoring_validation
+
     scores = calculate_overall_score(
         text=resume_text,
         parsed_resume=parsed_resume,
         skills=skills,
         keywords=keywords,
         action_verbs=action_verbs,
-        skill_validation_results=skill_validation,
+        skill_validation_results=scoring_validation,
         grammar_results=grammar_results,
         location_results=location_results,
-        jd_keywords=jd_keywords,
         experience_months=experience_months,
+        jd_text=(job_description or '').strip() or None,
+        detected_sections=detected_sections_obj,
     )
+
+    # The job comparison is a view of the scoring engine's job match.
+    job_match = scores['job_match']
+    jd_comparison_result = None
+    if job_match:
+        jd_comparison_result = {
+            'match_percentage':    job_match['score'],
+            'semantic_similarity': calculate_semantic_similarity(resume_text, job_description, embedder),
+            'matched_keywords':    job_match['matched_keywords'],
+            'missing_keywords':    job_match['missing_keywords'],
+            'skills_gap':          job_match['missing_skills'],
+        }
     # Extract the detected sections object (always present after Phase 2)
     detected_sections: DetectedSections = parsed_resume.get('_detected_sections')  # type: ignore[assignment]
 
@@ -148,6 +153,9 @@ def analyze_full_resume(
         score_results=scores,
         sections=raw_sections,
         resume_keywords=keywords,
+        keyword_analysis=(jd_comparison_result
+                          if jd_comparison_result and jd_comparison_result['match_percentage'] is not None
+                          else None),
         detected_sections=detected_sections,
     )
     recommendations_list = format_recommendations_for_api(recs_result)
@@ -179,6 +187,16 @@ def analyze_full_resume(
     return {
         "ATS_score":          scores['overall_score'],
         "ats_score":          scores['overall_score'],
+        "scoring_version":   scores['scoring_version'],
+        "score_band":        scores['score_band'],
+        "score_breakdown":   scores['components'],
+        "job_match":         job_match,
+        "weight_coverage":   scores['weight_coverage'],
+        "disclaimer":        scores['disclaimer'],
+        "not_assessed":      scores['not_assessed'],
+        "keyword_match":     (job_match or {}).get('score'),
+        "privacy_warnings":  ([r.strip() for r in location_results.get('recommendations', [])]
+                              if location_results.get('privacy_risk') == 'high' else []),
         "component_scores": {
             "formatting":       scores['formatting_score'],
             "keywords":         scores['keywords_score'],

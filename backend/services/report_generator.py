@@ -3,8 +3,11 @@ from datetime import datetime
 from jinja2 import Environment, FileSystemLoader
 from typing import Dict
 
+from backend.core.scoring_config import SCORE_DISCLAIMER, score_band
+
 TEMPLATE_DIR = os.path.join(os.path.dirname(__file__), '..', 'templates')
-env = Environment(loader=FileSystemLoader(TEMPLATE_DIR))
+# Report data is user-controlled, so it is always HTML-escaped.
+env = Environment(loader=FileSystemLoader(TEMPLATE_DIR), autoescape=True)
 
 def format_date(value, fmt='%B %d, %Y at %I:%M %p'):
     """Convert ISO timestamp string → human-readable date string."""
@@ -31,7 +34,7 @@ def generate_html_reports(analysis_data: Dict) -> Dict[str, str]:
 
     component_scores = {
         'formatting':       float(cs.get('formatting', 0)),
-        'keywords':         float(cs.get('keywords', 0)),
+        'keywords':         float(cs.get('keywords') or 0),
         'content':          float(cs.get('content', 0)),
         'skill_validation': float(cs.get('skill_validation', 0)),
         'ats_compatibility': float(cs.get('ats_compatibility', 0)),
@@ -88,10 +91,11 @@ def generate_html_reports(analysis_data: Dict) -> Dict[str, str]:
         jd_raw = jd_raw.model_dump()
 
 
-    #8. Score colour (green / orange / red) 
-    if overall_score >= 80:
+    #8. Score colour follows the central score bands
+    band = score_band(overall_score)[0]
+    if band in ('strong', 'good'):
         score_color = '#16a34a'   # green
-    elif overall_score >= 60:
+    elif band == 'needs_work':
         score_color = '#d97706'   # amber
     else:
         score_color = '#dc2626'   # red
@@ -104,6 +108,9 @@ def generate_html_reports(analysis_data: Dict) -> Dict[str, str]:
         'interpretation':     interpretation,
         'component_scores':   component_scores,
         'component_pct':      component_pct,
+        'score_breakdown':    analysis_data.get('score_breakdown') or [],
+        'job_match':          analysis_data.get('job_match'),
+        'disclaimer':         analysis_data.get('disclaimer') or SCORE_DISCLAIMER,
         'strengths':          strengths,
         'high_priority':      high_priority,
         'medium_priority':    medium_priority,

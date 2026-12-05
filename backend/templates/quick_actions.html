@@ -124,7 +124,7 @@
 
     <h1 class="report-title">Job Description Match Analysis</h1>
 
-    {% if jd_analysis %}
+    {% if jd_analysis and jd_analysis.match_percentage is not none %}
 
         <!-- ── Match Score Cards ── -->
         <div class="match-cards">

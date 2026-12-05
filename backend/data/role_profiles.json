@@ -1,0 +1,12 @@
+{
+  "Backend Developer": ["Python", "Java", "SQL", "REST API", "PostgreSQL", "Git", "Docker", "Unit Testing"],
+  "Frontend Developer": ["JavaScript", "TypeScript", "React", "Tailwind CSS", "REST API", "Git", "Jest"],
+  "Full Stack Developer": ["JavaScript", "React", "Node.js", "REST API", "SQL", "MongoDB", "Git", "Docker"],
+  "DevOps Engineer": ["Linux", "Docker", "Kubernetes", "CI/CD", "Terraform", "Amazon Web Services (AWS)", "Bash / Shell Scripting", "Git"],
+  "Data Analyst": ["SQL", "Microsoft Excel", "Power BI", "Tableau", "Data Analysis", "Data Visualization", "Python"],
+  "Data Scientist / ML Engineer": ["Python", "Machine Learning", "Pandas", "NumPy", "Scikit-Learn", "SQL", "Deep Learning", "PyTorch"],
+  "Data Engineer": ["Python", "SQL", "ETL / Data Pipelines", "Apache Kafka", "Snowflake", "Amazon Web Services (AWS)", "Docker"],
+  "QA / Test Engineer": ["Selenium", "Unit Testing", "Postman", "Jira", "Cypress", "Pytest", "SQL"],
+  "Project Manager": ["Project Management", "Agile Methodology", "Stakeholder Management", "Jira", "Risk Management", "Written & Verbal Communication"],
+  "Accountant": ["Financial Reporting", "General Ledger (GL)", "Accounts Payable (AP)", "Accounts Receivable (AR)", "Microsoft Excel", "Tax Preparation & Compliance", "QuickBooks"]
+}

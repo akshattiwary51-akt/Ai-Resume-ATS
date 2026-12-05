@@ -2,11 +2,23 @@
 
 A web app that scores how well a resume matches a job description and returns actionable feedback. Built with FastAPI + Streamlit, using spaCy and Sentence Transformers for NLP and the Groq API for LLM-generated suggestions.
 
+## Career Tools
+
+Role suggestions, cover letters and interview questions. See [career tools](docs/CAREER_TOOLS.md).
+
+## Resume Optimizer
+
+Review rule-based (and optionally AI-written) suggestions, approve the ones that are true,
+save them as a new version, compare scores and export to PDF or DOCX. The original is never
+changed. See [optimizer](docs/AI_RESUME_OPTIMIZER.md) (modes, endpoints, safety, limits),
+[workflow](docs/OPTIMIZATION_WORKFLOW.md) and [versions](docs/RESUME_VERSIONING.md).
+With Supabase, first run `supabase/migrations/001_resume_optimizer.sql`.
+
 ## What it does
 
-1. Upload a resume (PDF / DOC / DOCX) and paste a job description.
+1. Upload a resume (PDF / DOCX / TXT) and paste a job description.
 2. The backend parses the resume, extracts skills and experience, and compares them to the JD using semantic similarity.
-3. You get an ATS score, a breakdown by category (formatting, keywords, content, skill validation, ATS compatibility), and LLM-written suggestions for what to improve.
+3. You get a general ATS compatibility score and, with a job description, a separate job match score. Each component shows its evidence, deductions and suggestions ([how scoring works](docs/SCORING.md)). Scores are heuristics, not a prediction of any employer's system.
 4. Past analyses are saved to your account so you can revisit them.
 
 ## Tech stack
@@ -133,6 +145,6 @@ python -m pytest tests/test_resume_parser.py tests/test_api.py -v
 
 - **Never commit `.env` or `secrets.toml`** — they hold API keys. Both are guarded in `.gitignore`.
 - **Deterministic fallback mode:** If you don't have a Groq API key configured yet, the platform automatically switches to its deterministic regex & NLP parser.
-- **Local Dev / Guest Mode:** When testing locally without Supabase configured, the platform runs in `DEV_MODE=true` allowing instant testing in guest mode.
+- **Local Dev / Guest Mode:** When Supabase is not configured, guest mode is on by default for local testing. Once it is configured, guest mode is off unless you set `DEV_MODE=true`; never do that on a deployed server.
 - The first run downloads the Sentence Transformer model (~80 MB) if enabled; it is cached afterwards.
 - `docs/PHASE_1_AUDIT.md`, `docs/ARCHITECTURE.md`, and `docs/UPGRADE_PLAN.md` document the full architecture, bug audit, and roadmap.

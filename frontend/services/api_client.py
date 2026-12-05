@@ -28,11 +28,12 @@ def analyze_resume(
     resume_file,
     access_token: str,
     job_description: str = "",
+    job_title: str = "",
 ) -> Dict[str, Any]:
     files = {
         "resume": (resume_file.name, resume_file.getvalue(), resume_file.type),
     }
-    data = {"job_description": job_description}
+    data = {"job_description": job_description, "job_title": job_title}
     response = requests.post(
         f"{_backend_url()}/api/v1/analyze-resume",
         files=files,
@@ -152,3 +153,16 @@ def get_skill_taxonomy() -> Dict[str, Any]:
     response = requests.get(f"{_backend_url()}/api/v1/skill-taxonomy", timeout=15)
     response.raise_for_status()
     return response.json()
+
+
+def optimizer(method: str, path: str, access_token: str, timeout: int = 120, **kwargs):
+    """Call an optimizer endpoint; returns the raw response."""
+    response = requests.request(
+        method,
+        f"{_backend_url()}/api/v1/optimizer/{path}",
+        headers=_auth_headers(access_token),
+        timeout=timeout,
+        **kwargs,
+    )
+    response.raise_for_status()
+    return response

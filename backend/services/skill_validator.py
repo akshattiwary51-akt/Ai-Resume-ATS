@@ -91,6 +91,19 @@ RAW_TAXONOMY = load_raw_taxonomy()
 # Skill Normalization & Disambiguation Maps
 # ────────────────────────────────────────────────────────────────
 
+# Aliases that are ordinary English words; only their longer forms are matched.
+_SKIPPED_ALIASES = {"next", "word", "shell", "spring", "go"}
+
+# Names that are also everyday words: match only the capitalised technology name.
+_CASE_SENSITIVE = {
+    "r": r"(?<![\w&.\-/])R(?=[ \t]*(?:[,;/|)(]|$|\.(?!\w))|[ \t]+(?:programming|language|and|or)\b)",
+    "golang": r"(?i:\bgolang\b)|\bGo(?=[ \t]*(?:[,;/|)(]|$|\.(?!\w))|[ \t]+(?:developer|programming|language|engineer|and|or)\b)",
+    "express": r"\bExpress\b(?![ \t]+(?:interest|your|their|ideas))",
+    "excel": r"\b(?:Excel|EXCEL)\b(?![ \t]+(?:in|at)\b)",
+    "swift": r"\bSwift(?:UI)?\b(?![ \t]+(?:action|response|resolution))",
+}
+
+
 @dataclass(frozen=True)
 class TaxonomyEntry:
     canonical: str
@@ -127,13 +140,19 @@ class SkillTaxonomyRegistry:
                 pattern_parts = []
                 for a in sorted_aliases:
                     esc = re.escape(a.strip())
+                    low = a.strip().lower()
+                    if low in _SKIPPED_ALIASES:
+                        continue
+                    if low in _CASE_SENSITIVE:
+                        pattern_parts.append(_CASE_SENSITIVE[low])
+                        continue
                     # Disambiguation guards for very short terms
-                    if a.lower() in ("r", "c"):
-                        # Must be surrounded by whitespace, commas, or parentheses, and not part of R&D
+                    if low in ("js", "ts"):      # not the suffix of "Node.js"
+                        pattern_parts.append(r'(?<![\w.])' + esc + r'\b')
+                    elif low == "bi":             # "Power BI" is its own skill
+                        pattern_parts.append(r'(?<!power )\bbi\b')
+                    elif low == "c":
                         pattern_parts.append(r'(?<![a-zA-Z0-9&])' + esc + r'(?![a-zA-Z0-9&])')
-                    elif a.lower() == "go":
-                        # Match Go programming language, Golang, or 'Go,' in technical contexts
-                        pattern_parts.append(r'\b(?:golang|go(?:\s+programming|\s+language)?)\b')
                     elif a.lower() == "c++":
                         pattern_parts.append(r'(?<![a-zA-Z0-9])(?:c\+\+|cpp)(?![a-zA-Z0-9])')
                     elif a.lower() == "c#":

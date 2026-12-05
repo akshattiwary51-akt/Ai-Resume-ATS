@@ -48,29 +48,26 @@ def render():
     
     with col1:
         st.markdown("""
-        ### 📊 Comprehensive Scoring
-        Get detailed scores across 5 key dimensions:
-        - Formatting (20%)
-        - Keywords & Skills (25%)
-        - Content Quality (25%)
-        - Skill Validation (15%)
-        - ATS Compatibility (15%)
+        ### 📊 Explainable Scoring
+        Every point is traceable to evidence or a stated deduction:
+        - General ATS compatibility (six checks)
+        - A separate job match when you add a job description
+        - Scores are estimates, not a prediction of any employer's system
         """)
     
     with col2:
         st.markdown("""
         ### 🔍 Skill Validation
-        Verify that your claimed skills are demonstrated in your projects and experience using AI-powered semantic analysis.
-        
-        **No more empty claims!**
+        Verify that your claimed skills are demonstrated in your projects and experience using section-aware evidence checks.
         """)
     
     with col3:
         st.markdown("""
-        ### 🔒 Privacy First
-        All analysis runs locally with no external API calls. Your resume data never leaves your system.
-        
-        **100% Private & Secure**
+        ### 🔒 Your Data
+        Scoring runs on the application server. If the operator configures an AI
+        provider (Groq), resume text is sent to it for parsing and writing help.
+        If you sign in and storage (Supabase) is configured, results are saved to
+        your history, where you can delete them.
         """)
     
     st.markdown("---")
@@ -83,13 +80,13 @@ def render():
     with col1:
         st.markdown("""
         #### 1️⃣ Upload Your Resume
-        Support for PDF, DOC, and DOCX formats
+        Support for PDF, DOCX, and TXT formats
         """)
     
     with col2:
         st.markdown("""
-        #### 2️⃣ AI Analysis
-        Our local AI models analyze your resume across multiple dimensions
+        #### 2️⃣ Analysis
+        Your resume is checked against documented scoring rules
         """)
     
     with col3:
