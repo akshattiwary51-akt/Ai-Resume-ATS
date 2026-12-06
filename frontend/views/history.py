@@ -4,6 +4,8 @@ import streamlit as st
 from frontend.components.score_display import LEGACY_COMPONENTS
 from frontend.services import api_client
 
+PAGE_SIZE = 20
+
 
 def _show_backend_error(exc: Exception) -> None:
     if isinstance(exc, requests.ConnectionError):
@@ -23,11 +25,18 @@ def render() -> None:
         st.warning("⚠️ Sign in from the sidebar to view your history.")
         return
 
+    offset = st.session_state.get("history_offset", 0)
     try:
-        history = api_client.get_history(access_token)
+        # One extra row shows whether an older page exists.
+        rows = api_client.get_history(access_token, PAGE_SIZE + 1, offset)
     except requests.RequestException as exc:
         _show_backend_error(exc)
         return
+
+    if not rows and offset:
+        st.session_state["history_offset"] = max(0, offset - PAGE_SIZE)
+        st.rerun()
+    history, has_older = rows[:PAGE_SIZE], len(rows) > PAGE_SIZE
 
     if not history:
         st.info("No analyses yet for this account. Run a scoring on the ATS Scorer page first.")
@@ -36,7 +45,7 @@ def render() -> None:
             st.rerun()
         return
 
-    st.markdown(f"**Total analyses:** {len(history)}")
+    st.markdown(f"**Showing analyses {offset + 1}–{offset + len(history)}** (newest first)")
     st.markdown("---")
 
     for idx, entry in enumerate(history):
@@ -74,3 +83,11 @@ def render() -> None:
                         st.rerun()
                     except requests.RequestException as exc:
                         _show_backend_error(exc)
+
+    newer, older = st.columns(2)
+    if newer.button("← Newer", disabled=offset == 0, use_container_width=True):
+        st.session_state["history_offset"] = max(0, offset - PAGE_SIZE)
+        st.rerun()
+    if older.button("Older →", disabled=not has_older, use_container_width=True):
+        st.session_state["history_offset"] = offset + PAGE_SIZE
+        st.rerun()

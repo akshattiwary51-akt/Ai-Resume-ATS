@@ -8,6 +8,7 @@ from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field
 
 from backend.api.auth import get_current_user
+from backend.api.rate_limit import limit
 from backend.core.config import MAX_FILE_SIZE_BYTES
 from backend.services.optimizer import export, llm, service
 from backend.services.optimizer.document import OperationError, StaleOperationError
@@ -91,7 +92,7 @@ def status(user_id: str = Depends(get_current_user)):
     return {"ai_available": llm.is_available(), "actions": ACTIONS, "templates": list(export.TEMPLATES)}
 
 
-@router.post("/analyze", status_code=201)
+@router.post("/analyze", status_code=201, dependencies=[limit("heavy")])
 def analyze(resume: UploadFile = File(...), job_description: str = Form("", max_length=20000),
             name: str = Form("Original", max_length=120), user_id: str = Depends(get_current_user)):
     data = resume.file.read(MAX_FILE_SIZE_BYTES + 1)
@@ -103,25 +104,25 @@ def analyze(resume: UploadFile = File(...), job_description: str = Form("", max_
             **service.overview(user_id, version_id, job_description.strip())}
 
 
-@router.post("/suggestions", status_code=201)
+@router.post("/suggestions", status_code=201, dependencies=[limit("ai")])
 def create_suggestions(body: SuggestionsRequest, user_id: str = Depends(get_current_user)):
     preferences = body.model_dump(include={"target_role", "target_company", "summary_style", "extra_facts"})
     return service.create_session(user_id, body.version_id, body.mode, body.job_description.strip(),
                                   preferences, body.use_ai)
 
 
-@router.post("/regenerate")
+@router.post("/regenerate", dependencies=[limit("ai")])
 def regenerate(body: RegenerateRequest, user_id: str = Depends(get_current_user)):
     return service.regenerate(user_id, body.session_id, body.suggestion_id, body.action,
                               body.user_facts, body.use_ai)
 
 
-@router.post("/preview")
+@router.post("/preview", dependencies=[limit("heavy")])
 def preview(body: PreviewRequest, user_id: str = Depends(get_current_user)):
     return service.preview(user_id, body.session_id, [d.model_dump() for d in body.decisions])
 
 
-@router.post("/apply", status_code=201)
+@router.post("/apply", status_code=201, dependencies=[limit("heavy")])
 def apply(body: ApplyRequest, user_id: str = Depends(get_current_user)):
     return service.apply(user_id, body.session_id, [d.model_dump() for d in body.decisions], body.version_name)
 
@@ -162,7 +163,7 @@ def compare(base: str = Query(max_length=64), other: str = Query(max_length=64),
     return service.compare_versions(user_id, base, other)
 
 
-@router.get("/versions/{version_id}/export")
+@router.get("/versions/{version_id}/export", dependencies=[limit("heavy")])
 def export_version(version_id: str, format: Literal["pdf", "docx"] = "pdf",
                    template: Literal["classic", "compact"] = "classic",
                    user_id: str = Depends(get_current_user)):

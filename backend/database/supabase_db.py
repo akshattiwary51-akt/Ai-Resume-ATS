@@ -67,67 +67,60 @@ async def save_analysis(
         logger.error(f"Failed to save analysis to Supabase: {exc}")
         return None
 
-async def get_user_history(user_id: str) -> List[Dict]:
+class HistoryError(RuntimeError):
+    """History storage could not be reached or refused the request."""
+
+
+def _history_item(doc: Dict) -> Dict:
+    return {
+        "id": str(doc.get("id")),
+        "filename": doc.get("filename") or "resume",
+        "resume_name": doc.get("filename") or "resume",
+        "job_title": doc.get("job_title") or "Resume Analysis",
+        "ats_score": doc.get("ats_score") or 0,
+        "keyword_match": doc.get("keyword_match") or 0,
+        "missing_keywords": doc.get("missing_keywords") or [],
+        "date": doc.get("created_at") or "",
+        "created_at": doc.get("created_at") or "",
+        "analysis_result": doc.get("analysis_result") or {},
+    }
+
+
+async def _request(method: str, headers: Dict, params: Dict) -> List[Dict]:
+    """Rows returned by Supabase. An ID it cannot parse matches nothing."""
+    url = f"{SUPABASE_URL.rstrip('/')}/rest/v1/analyses"
+    try:
+        async with httpx.AsyncClient() as client:
+            response = await getattr(client, method)(url, headers=headers, params=params)
+            if response.status_code == 400 and "id" in params:
+                return []
+            response.raise_for_status()
+            return response.json()
+    except Exception as exc:
+        logger.error(f"History {method} failed: {type(exc).__name__}")
+        raise HistoryError("History storage is unavailable") from exc
+
+
+async def get_user_history(user_id: str, limit: int = 50, offset: int = 0) -> List[Dict]:
     headers = _get_headers()
     if not headers:
         return []
+    rows = await _request("get", headers, {"user_id": f"eq.{user_id}", "order": "created_at.desc,id.desc",
+                                           "limit": limit, "offset": offset})
+    return [_history_item(row) for row in rows]
 
-    url = f"{SUPABASE_URL.rstrip('/')}/rest/v1/analyses"
-    
-    try:
-        async with httpx.AsyncClient() as client:
-            response = await client.get(
-                url, 
-                headers=headers, 
-                params={
-                    "user_id": f"eq.{user_id}",
-                    "order": "created_at.desc"
-                }
-            )
-            response.raise_for_status()
-            docs = response.json()
-            
-            results = []
-            for doc in docs:
-                analysis_res = doc.get("analysis_result", {})
-                resolved_title = doc.get("job_title") or "Resume Analysis"
 
-                results.append({
-                    "id": str(doc.get("id")),
-                    "filename": doc.get("filename", "resume"),
-                    "resume_name": doc.get("filename", "resume"),
-                    "job_title": resolved_title,
-                    "ats_score": doc.get("ats_score", 0),
-                    "keyword_match": doc.get("keyword_match", 0),
-                    "missing_keywords": doc.get("missing_keywords", []),
-                    "date": doc.get("created_at", ""),
-                    "created_at": doc.get("created_at", ""),
-                    "analysis_result": analysis_res,
-                })
-            return results
-    except Exception as exc:
-        logger.error(f"Failed to fetch history from Supabase: {exc}")
-        return []
+async def get_analysis(analysis_id: str, user_id: str) -> Optional[Dict]:
+    headers = _get_headers()
+    if not headers:
+        return None
+    rows = await _request("get", headers, {"id": f"eq.{analysis_id}", "user_id": f"eq.{user_id}"})
+    return _history_item(rows[0]) if rows else None
+
 
 async def delete_analysis(analysis_id: str, user_id: str) -> bool:
+    """True only if a row owned by this user was actually deleted."""
     headers = _get_headers()
     if not headers:
         return False
-
-    url = f"{SUPABASE_URL.rstrip('/')}/rest/v1/analyses"
-    
-    try:
-        async with httpx.AsyncClient() as client:
-            response = await client.delete(
-                url, 
-                headers=headers, 
-                params={
-                    "id": f"eq.{analysis_id}",
-                    "user_id": f"eq.{user_id}"
-                }
-            )
-            response.raise_for_status()
-            return True
-    except Exception as exc:
-        logger.error(f"Failed to delete analysis {analysis_id}: {exc}")
-        return False
+    return bool(await _request("delete", headers, {"id": f"eq.{analysis_id}", "user_id": f"eq.{user_id}"}))

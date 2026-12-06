@@ -1,4 +1,11 @@
+import io
 import logging
+
+try:
+    from weasyprint import HTML, CSS
+    WEASYPRINT_INSTALLED = True
+except ImportError:
+    WEASYPRINT_INSTALLED = False
 
 logger = logging.getLogger('ats_resume_scorer')
 
@@ -8,10 +15,8 @@ def _block_all_urls(url: str, *args, **kwargs):
     raise ValueError('External resources are disabled in PDF reports')
 
 def generate_combined_pdf(html_docs: dict[str, str]) -> bytes:
-    try:
-        from weasyprint import HTML
-    except (ImportError, OSError) as exc:
-        raise ImportError("WeasyPrint and its system libraries are required for PDF generation.") from exc
+    if not WEASYPRINT_INSTALLED:
+        raise ImportError("WeasyPrint is not installed. PDF generation unavailable.")
         
     documents = []
     

@@ -45,9 +45,10 @@ def analyze_resume(
     return response.json()
 
 
-def get_history(access_token: str) -> List[Dict[str, Any]]:
+def get_history(access_token: str, limit: int = 50, offset: int = 0) -> List[Dict[str, Any]]:
     response = requests.get(
         f"{_backend_url()}/api/v1/history",
+        params={"limit": limit, "offset": offset},
         headers=_auth_headers(access_token),
         timeout=30,
     )

@@ -6,6 +6,18 @@ A web app that scores how well a resume matches a job description and returns ac
 
 Role suggestions, cover letters and interview questions. See [career tools](docs/CAREER_TOOLS.md).
 
+## Dashboard
+
+Latest, average and highest ATS score, score and job match trends, and often-missing skills, from
+saved history (needs Supabase; newest 100 analyses; one scoring version at a time).
+
+## Limits and history
+
+Expensive endpoints are limited per user per minute (`RATE_LIMIT_AI`, `RATE_LIMIT_HEAVY`; 0 turns a
+limit off). Counters are in memory, per server process. `GET /api/v1/history` takes `limit` (1–100,
+default 50) and `offset`. With Supabase, back up `analyses`, then run
+`supabase/migrations/002_analyses.sql`.
+
 ## Resume Optimizer
 
 Review rule-based (and optionally AI-written) suggestions, approve the ones that are true,

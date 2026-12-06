@@ -1,9 +1,10 @@
 import logging
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 
 from backend.api.auth import get_current_user
+from backend.api.rate_limit import limit
 from backend.core.config import MAX_FILE_SIZE_BYTES
 from backend.models.schemas import (
     AnalysisResponse,
@@ -32,7 +33,7 @@ def _clean(text: str) -> str:
         text = text.lstrip(prefix)
     return text.strip()
 
-@router.post('/analyze-resume', response_model=AnalysisResponse)
+@router.post('/analyze-resume', response_model=AnalysisResponse, dependencies=[limit('heavy')])
 async def analyze_resume(
     request: Request,
     resume: UploadFile = File(..., description='Resume file — PDF or DOCX, max 5 MB'),
@@ -173,14 +174,17 @@ async def health_check(request: Request):
     }
 
 @router.get('/history')
-async def get_history(user_id: str = Depends(get_current_user)):
+async def get_history(
+    limit_rows: int = Query(50, alias='limit', ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    user_id: str = Depends(get_current_user),
+):
     """Return the signed-in user's past analyses (identity comes from the JWT)."""
-    from backend.database.supabase_db import get_user_history
+    from backend.database.supabase_db import HistoryError, get_user_history
     try:
-        return await get_user_history(user_id)
-    except Exception as exc:
-        logger.error(f'History fetch failed: {exc}')
-        raise HTTPException(status_code=500, detail='Could not load history.')
+        return await get_user_history(user_id, limit_rows, offset)
+    except HistoryError:
+        raise HTTPException(status_code=503, detail='History is unavailable right now.')
 
 
 @router.delete('/history/{analysis_id}')
@@ -189,7 +193,7 @@ async def delete_history_entry(
     user_id: str = Depends(get_current_user),
 ):
     """Delete one analysis from the signed-in user's history."""
-    from backend.database.supabase_db import delete_analysis
+    from backend.database.supabase_db import HistoryError, delete_analysis
     try:
         success = await delete_analysis(analysis_id, user_id)
         if not success:
@@ -197,12 +201,14 @@ async def delete_history_entry(
         return {'status': 'deleted', 'id': analysis_id}
     except HTTPException:
         raise
+    except HistoryError:
+        raise HTTPException(status_code=503, detail='History is unavailable right now.')
     except Exception as exc:
         logger.error(f'History delete failed: {exc}')
         raise HTTPException(status_code=500, detail='Could not delete the analysis.')
     
 
-@router.post('/generate-pdf')
+@router.post('/generate-pdf', dependencies=[limit('heavy')])
 async def generate_pdf(
     data: AnalysisResponse,
     user_id: str = Depends(get_current_user),
@@ -224,18 +230,21 @@ async def generate_pdf(
         headers={'Content-Disposition': 'attachment; filename=ats_report.pdf'},
     )
 
-@router.get('/history/{analysis_id}/pdf')
+@router.get('/history/{analysis_id}/pdf', dependencies=[limit('heavy')])
 async def generate_history_pdf(
     analysis_id: str,
     user_id: str = Depends(get_current_user),
 ):
-    from backend.database.supabase_db import get_user_history
+    from backend.database.supabase_db import HistoryError, get_analysis
     from backend.services.report_generator import generate_html_reports
     from backend.services.pdf_export import generate_combined_pdf
     from fastapi.responses import Response
 
-    history = await get_user_history(user_id)
-    analysis_data = next((item["analysis_result"] for item in history if item["id"] == analysis_id), None)
+    try:
+        entry = await get_analysis(analysis_id, user_id)
+    except HistoryError:
+        raise HTTPException(status_code=503, detail='History is unavailable right now.')
+    analysis_data = entry["analysis_result"] if entry else None
 
     if not analysis_data:
         raise HTTPException(status_code=404, detail="Analysis not found")
@@ -256,7 +265,7 @@ async def generate_history_pdf(
         raise HTTPException(status_code=500, detail='Could not generate the PDF report.')
 
 
-@router.post('/rewrite-bullet', response_model=RewriteBulletResponse, tags=['AI Enhancement'])
+@router.post('/rewrite-bullet', dependencies=[limit('ai')], response_model=RewriteBulletResponse, tags=['AI Enhancement'])
 async def rewrite_bullet_endpoint(
     payload: RewriteBulletRequest,
     user_id: str = Depends(get_current_user),
@@ -274,7 +283,7 @@ async def rewrite_bullet_endpoint(
         raise HTTPException(status_code=500, detail='Could not rewrite the bullet.')
 
 
-@router.post('/generate-cover-letter', response_model=CoverLetterResponse, tags=['AI Enhancement'])
+@router.post('/generate-cover-letter', dependencies=[limit('ai')], response_model=CoverLetterResponse, tags=['AI Enhancement'])
 async def cover_letter_endpoint(
     payload: CoverLetterRequest,
     user_id: str = Depends(get_current_user),
@@ -295,7 +304,7 @@ async def cover_letter_endpoint(
         raise HTTPException(status_code=500, detail='Could not generate the cover letter.')
 
 
-@router.post('/interview-prep', response_model=InterviewPrepResponse, tags=['AI Enhancement'])
+@router.post('/interview-prep', dependencies=[limit('ai')], response_model=InterviewPrepResponse, tags=['AI Enhancement'])
 async def interview_prep_endpoint(
     payload: InterviewPrepRequest,
     user_id: str = Depends(get_current_user),
