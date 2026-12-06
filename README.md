@@ -6,6 +6,12 @@ A web app that scores how well a resume matches a job description and returns ac
 
 Role suggestions, cover letters and interview questions. See [career tools](docs/CAREER_TOOLS.md).
 
+See [setup and deployment](docs/DEPLOYMENT.md).
+
+## Resume templates
+
+Resources page: blank single-column templates (classic, compact; PDF or DOCX) with [bracketed] placeholders. Endpoint: `GET /api/v1/optimizer/blank-template`.
+
 ## Dashboard
 
 Latest, average and highest ATS score, score and job match trends, and often-missing skills, from

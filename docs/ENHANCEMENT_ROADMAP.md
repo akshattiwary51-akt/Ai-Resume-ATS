@@ -15,6 +15,6 @@ Only rows marked Done are implemented.
 | I. Security | Partly done (per-user rate limits) | Shared limit store for several servers, retention policy, HTML escaping in UI |
 | J. Testing | Partly done | Authorization, encrypted PDF coverage review, persistence tests |
 | K. CCA documents | Not started | Write after features settle, from actual results |
-| L. README and deployment | Partly done | Screenshots, deployment guide, `secrets.toml.example` |
+| L. README and deployment | Deployment guide and secrets example done | Screenshots |
 
 **Suggested order:** J → K, L.

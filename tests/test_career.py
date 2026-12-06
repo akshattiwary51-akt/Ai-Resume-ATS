@@ -83,3 +83,28 @@ def test_ai_cover_letter_flags_facts_the_candidate_did_not_provide(monkeypatch):
     assert any("Kubernetes" in w for w in result["warnings"])
     assert any("'7'" in w for w in result["warnings"])
     assert not any("Python" in w for w in result["warnings"])
+
+
+def test_blank_template_downloads_in_both_formats_and_needs_no_resume():
+    client = client_for("alice")
+    for fmt, start in (("pdf", b"%PDF"), ("docx", b"PK")):
+        for template in ("classic", "compact"):
+            response = client.get(f"/api/v1/optimizer/blank-template?format={fmt}&template={template}")
+            assert response.status_code == 200 and response.content.startswith(start)
+    text = __import__("backend.services.optimizer.blank_template", fromlist=["BLANK"]).BLANK.to_text()
+    assert "[Your Full Name]" in text and "@" not in text.replace("[email@example.com]", "")
+
+
+def test_resources_page_offers_template_downloads():
+    from streamlit.testing.v1 import AppTest
+
+    def page():
+        import streamlit as st
+        from frontend.views import resources
+        st.session_state["access_token"] = "t"
+        resources.render()
+
+    app_test = AppTest.from_function(page, default_timeout=20).run()
+    assert not app_test.exception
+    assert [b.label for b in app_test.button if "template" in b.label] == [
+        "Prepare Classic template", "Prepare Compact template"]

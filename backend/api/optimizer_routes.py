@@ -15,6 +15,7 @@ from backend.services.optimizer.document import OperationError, StaleOperationEr
 from backend.services.optimizer.rules import ACTIONS
 from backend.services.optimizer.store import StoreError
 from backend.services import career
+from backend.services.optimizer import blank_template as blank_template_module
 from backend.services.optimizer.document import place_links
 from backend.services.resume_parser import (FileParsingError, FileValidationError,
                                             _extract_pdf_hyperlinks, parse_resume_file)
@@ -161,6 +162,20 @@ def delete_data(user_id: str = Depends(get_current_user)):
 def compare(base: str = Query(max_length=64), other: str = Query(max_length=64),
             user_id: str = Depends(get_current_user)):
     return service.compare_versions(user_id, base, other)
+
+
+@router.get("/blank-template", dependencies=[limit("heavy")])
+def blank_template(format: Literal["pdf", "docx"] = "pdf",
+                   template: Literal["classic", "compact"] = "classic",
+                   user_id: str = Depends(get_current_user)):
+    document = blank_template_module.BLANK
+    if format == "pdf":
+        data, media = export.to_pdf(document, template), "application/pdf"
+    else:
+        data = export.to_docx(document, template)
+        media = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    return Response(data, media_type=media,
+                    headers={"Content-Disposition": f"attachment; filename=resume_template.{format}"})
 
 
 @router.get("/versions/{version_id}/export", dependencies=[limit("heavy")])

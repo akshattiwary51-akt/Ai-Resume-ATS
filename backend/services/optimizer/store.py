@@ -90,8 +90,15 @@ class SupabaseStore:
             response = httpx.request(method, f"{self.base}/{table}", headers=self.headers, timeout=15, **kwargs)
             response.raise_for_status()
             return response.json() if response.content else []
+        except httpx.HTTPStatusError as exc:
+            code = exc.response.status_code
+            hint = {401: "the key was rejected; use the service-role key as SUPABASE_KEY",
+                    403: "access was refused; use the service-role key as SUPABASE_KEY",
+                    404: "a table is missing; run supabase/migrations/001_resume_optimizer.sql"}.get(
+                code, "see the Supabase logs")
+            raise StoreError(f"Optimizer storage returned {code}: {hint}.") from exc
         except (httpx.HTTPError, ValueError) as exc:
-            raise StoreError("Optimizer storage is unavailable. Check that the database migration has been run.") from exc
+            raise StoreError("Optimizer storage could not be reached. Check SUPABASE_URL and the network.") from exc
 
     def insert(self, table, record_id, user_id, data, parent_id=None):
         self._call("POST", table, json={"id": record_id, "user_id": user_id, "parent_id": parent_id,

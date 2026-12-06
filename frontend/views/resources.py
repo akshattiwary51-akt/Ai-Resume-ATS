@@ -1,4 +1,7 @@
+import requests
 import streamlit as st
+
+from frontend.services import api_client
 
 
 def render():
@@ -76,4 +79,25 @@ def render():
     
     # Resume Templates
     st.markdown("## 📄 ATS-Friendly Resume Templates")
-    st.info("Coming soon: Downloadable ATS-optimized resume templates")
+    st.markdown("Single-column, text-based layouts with standard headings, which ATS software reads "
+                "reliably. Replace every [bracketed] placeholder, and delete lines that do not apply.")
+    token = st.session_state.get("access_token")
+    if not token:
+        st.info("Sign in to download the templates.")
+    else:
+        cols = st.columns(2)
+        for column, template in zip(cols, ("classic", "compact")):
+            with column:
+                fmt = st.selectbox("Format", ["pdf", "docx"], format_func=str.upper, key=f"tpl_fmt_{template}")
+                if st.button(f"Prepare {template.capitalize()} template", key=f"tpl_btn_{template}"):
+                    try:
+                        response = api_client.optimizer("GET", "blank-template", token,
+                                                        params={"format": fmt, "template": template})
+                        st.session_state[f"tpl_file_{template}"] = (fmt, response.content)
+                    except requests.RequestException as exc:
+                        st.error(f"Could not prepare the template: {exc}")
+                ready = st.session_state.get(f"tpl_file_{template}")
+                if ready:
+                    st.download_button(f"Download {template.capitalize()} ({ready[0].upper()})", ready[1],
+                                       file_name=f"resume_template_{template}.{ready[0]}",
+                                       key=f"tpl_dl_{template}")

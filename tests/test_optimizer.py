@@ -435,7 +435,7 @@ def test_optimizer_requires_auth_when_configured(client, monkeypatch):
     assert client.get("/api/v1/optimizer/versions").status_code == 401
 
 
-def test_supabase_store_filters_by_user_and_reports_missing_tables(monkeypatch):
+def test_supabase_store_filters_by_user_and_reports_unreachable_storage(monkeypatch):
     from backend.services.optimizer import store
     seen = []
 
@@ -443,7 +443,7 @@ def test_supabase_store_filters_by_user_and_reports_missing_tables(monkeypatch):
         seen.append(kwargs.get("params"))
         raise store.httpx.ConnectError("no network")
     monkeypatch.setattr(store.httpx, "request", fake)
-    with pytest.raises(store.StoreError, match="migration"):
+    with pytest.raises(store.StoreError, match="could not be reached"):
         store.SupabaseStore("https://x.supabase.co", "k").get(store.VERSIONS, "v1", "u1")
     assert seen == [{"id": "eq.v1", "user_id": "eq.u1"}]
 
@@ -482,3 +482,15 @@ def test_pdf_hyperlinks_move_to_the_header_without_repeats():
         "Priya Sharma", "https://github.com/priya", "Experience", "- Built APIs.",
         "Education", "https://example.com/p"]
     assert place_links("Priya Sharma", "") == "Priya Sharma"
+
+
+def test_storage_errors_name_the_status(monkeypatch):
+    import httpx
+    from backend.services.optimizer import store
+
+    def fake(method, url, **kw):
+        raise httpx.HTTPStatusError("x", request=httpx.Request(method, url), response=httpx.Response(404))
+
+    monkeypatch.setattr(store.httpx, "request", fake)
+    with pytest.raises(store.StoreError, match="404.*001_resume_optimizer"):
+        store.SupabaseStore("https://x.supabase.co", "k").list("resume_versions", "u")
