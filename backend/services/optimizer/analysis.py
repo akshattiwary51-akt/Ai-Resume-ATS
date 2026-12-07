@@ -120,7 +120,7 @@ def diff_documents(before: ResumeDocument, after: ResumeDocument) -> Dict[str, L
 
 
 def compare(before: ResumeDocument, after: ResumeDocument, jd_text: Optional[str] = None) -> Dict[str, Any]:
-    old, new = evaluate(before.to_text(), jd_text), evaluate(after.to_text(), jd_text)
+    old, new = evaluate(before.scoring_text(), jd_text), evaluate(after.scoring_text(), jd_text)
     s_old, s_new = old["scores"], new["scores"]
     changes = []
 

@@ -22,3 +22,10 @@ removes both tables' rows for you. Nothing expires automatically. This does not 
 older analysis history, which has its own delete buttons.
 
 Scores stored on a version are those computed when it was created.
+
+## Resume Builder 2.0 versions
+- Every save from the builder inserts a new version; the parent is the version the draft was opened from, so the chain is v1 -> v2 -> v3. Nothing is overwritten.
+- Each version records name, target role, change summary, status, source (`builder`, `duplicate`, `restore`, ...), timestamps and the parent id; `version_number` is its depth in the chain.
+- Duplicate makes an independent copy; Restore makes a new version with an old version's content.
+- Deleting a version that later versions came from is refused (409) unless `cascade=true`, which the screen offers with a warning.
+- Optimizer-created child versions hold the text only, so Edit converts that text back into sections; check them before saving.

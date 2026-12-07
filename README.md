@@ -8,6 +8,10 @@ Role suggestions, cover letters and interview questions. See [career tools](docs
 
 See [setup and deployment](docs/DEPLOYMENT.md).
 
+## Resume Builder
+
+Resume Builder 2.0: autosaved drafts, editing saved resumes with numbered versions, unlimited jobs/projects/schools, structured dates, custom sections, and PDF/DOCX export in several layouts. Run `supabase/migrations/003_resume_builder_v2.sql` first (see [database setup](docs/RESUME_BUILDER_DATABASE_SETUP.md)). Docs: [overview](docs/RESUME_BUILDER_V2.md), [versions](docs/RESUME_VERSIONING.md), [custom sections](docs/CUSTOM_RESUME_SECTIONS.md), [export testing](docs/EXPORT_TESTING.md), [audit](docs/RESUME_BUILDER_2_AUDIT.md). The original form is described in [RESUME_BUILDER.md](docs/RESUME_BUILDER.md).
+
 ## Resume templates
 
 Resources page: blank single-column templates (classic, compact; PDF or DOCX) with [bracketed] placeholders. Endpoint: `GET /api/v1/optimizer/blank-template`.

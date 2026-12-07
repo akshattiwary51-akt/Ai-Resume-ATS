@@ -40,6 +40,8 @@ def _show_backend_error(exc: Exception) -> None:
             detail = exc.response.json().get("detail", exc.response.text)
         except ValueError:
             detail = exc.response.text
+        if isinstance(detail, dict):          # structured errors from the Resume Builder API
+            detail = detail.get("message") or str(detail)
         st.error(f"Backend returned {exc.response.status_code}: {detail}")
     else:
         st.error(f"Unexpected error: {exc}")

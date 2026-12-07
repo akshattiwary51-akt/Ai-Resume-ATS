@@ -26,6 +26,12 @@ class ResumeDocument(BaseModel):
                 blocks.append("\n".join(body))
         return "\n\n".join(blocks)
 
+    def scoring_text(self) -> str:
+        """Text used for ATS scoring. Additional (custom) sections are left out: their titles and
+        organisation names are not evidence of skills, and an unknown heading would otherwise be
+        merged into the section above it."""
+        return ResumeDocument(sections=[s for s in self.sections if s.name != "custom"]).to_text()
+
     def find(self, name: str, index: int = 0) -> Optional[Section]:
         matches = [s for s in self.sections if s.name == name]
         return matches[index] if index < len(matches) else None

@@ -1,13 +1,25 @@
 import io
 import logging
 
-try:
-    from weasyprint import HTML, CSS
-    WEASYPRINT_INSTALLED = True
-except ImportError:
-    WEASYPRINT_INSTALLED = False
-
 logger = logging.getLogger('ats_resume_scorer')
+
+UNAVAILABLE = ("PDF export is unavailable on this server: WeasyPrint or its system libraries could not be "
+               "loaded. Administrators: see docs/DEPLOYMENT.md (on Windows install the GTK runtime).")
+
+
+class PdfUnavailable(ImportError):
+    """WeasyPrint, or a native library it needs (for example libgobject on Windows), is missing."""
+
+
+def load_weasyprint():
+    """Import WeasyPrint only when a PDF is requested, so the application starts without it.
+    A missing native library raises OSError, not ImportError, so both are handled."""
+    try:
+        from weasyprint import CSS, HTML
+        return HTML, CSS
+    except (ImportError, OSError) as exc:
+        logger.error("WeasyPrint could not be loaded: %s", type(exc).__name__)
+        raise PdfUnavailable(UNAVAILABLE) from exc
 
 
 def _block_all_urls(url: str, *args, **kwargs):
@@ -15,9 +27,8 @@ def _block_all_urls(url: str, *args, **kwargs):
     raise ValueError('External resources are disabled in PDF reports')
 
 def generate_combined_pdf(html_docs: dict[str, str]) -> bytes:
-    if not WEASYPRINT_INSTALLED:
-        raise ImportError("WeasyPrint is not installed. PDF generation unavailable.")
-        
+    HTML, CSS = load_weasyprint()
+
     documents = []
     
     # Render all 3 HTML strings to WeasyPrint Document objects

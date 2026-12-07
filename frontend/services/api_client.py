@@ -156,6 +156,19 @@ def get_skill_taxonomy() -> Dict[str, Any]:
     return response.json()
 
 
+def builder(method: str, path: str, access_token: str, timeout: int = 60, **kwargs):
+    """Call a Resume Builder endpoint; returns the raw response."""
+    response = requests.request(
+        method,
+        f"{_backend_url()}/api/v1/resume-builder/{path}",
+        headers=_auth_headers(access_token),
+        timeout=timeout,
+        **kwargs,
+    )
+    response.raise_for_status()
+    return response
+
+
 def optimizer(method: str, path: str, access_token: str, timeout: int = 120, **kwargs):
     """Call an optimizer endpoint; returns the raw response."""
     response = requests.request(

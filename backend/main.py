@@ -12,6 +12,7 @@ from backend.core.config import(
     SPACY_MODEL_SECONDARY, SENTENCE_TRANSFORMER_MODEL
 )
 from backend.api.optimizer_routes import router as optimizer_router
+from backend.api.builder_routes import router as builder_router
 from backend.api.routes import router
 
 logger=logging.getLogger('ats_resume_scorer')
@@ -73,6 +74,7 @@ app.add_middleware(
 
 app.include_router(router)
 app.include_router(optimizer_router)
+app.include_router(builder_router)
 
 @app.get('/')
 async def root():

@@ -68,40 +68,45 @@ st.markdown(load_css(), unsafe_allow_html=True)
 
 # Initialize session state for view management
 if 'current_view' not in st.session_state:
-    st.session_state.current_view = 'landing'
+    # A refreshed browser tab with ?draft=<id> goes straight back to the Resume Builder draft.
+    st.session_state.current_view = 'builder' if st.query_params.get('draft') else 'landing'
 
 # Sidebar navigation
 with st.sidebar:
     st.markdown("## Navigation")
-    
+
     if st.button("🏠 Home", use_container_width=True):
         st.session_state.current_view = 'landing'
         st.rerun()
-    
+
     if st.button("📈 Dashboard", use_container_width=True):
         st.session_state.current_view = 'dashboard'
         st.rerun()
-    
+
     if st.button("🎯 ATS Scorer", use_container_width=True):
         st.session_state.current_view = 'scorer'
         st.rerun()
-    
+
+    if st.button("📝 Resume Builder", use_container_width=True):
+        st.session_state.current_view = 'builder'
+        st.rerun()
+
     if st.button("✨ Resume Optimizer", use_container_width=True):
         st.session_state.current_view = 'optimizer'
         st.rerun()
-    
+
     if st.button("🧭 Career Tools", use_container_width=True):
         st.session_state.current_view = 'career'
         st.rerun()
-    
+
     if st.button("📊 History", use_container_width=True):
         st.session_state.current_view = 'history'
         st.rerun()
-    
+
     if st.button("📚 Resources", use_container_width=True):
         st.session_state.current_view = 'resources'
         st.rerun()
-    
+
     st.markdown("---")
     st.markdown("### 👤 Account")
 
@@ -189,6 +194,10 @@ elif st.session_state.current_view == 'scorer':
     # Import and render scorer page
     from frontend.views import scorer
     scorer.render()
+
+elif st.session_state.current_view == 'builder':
+    from frontend.views import builder
+    builder.render()
 
 elif st.session_state.current_view == 'optimizer':
     from frontend.views import optimizer

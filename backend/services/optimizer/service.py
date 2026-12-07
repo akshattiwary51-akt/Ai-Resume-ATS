@@ -56,7 +56,7 @@ def version_view(record: Dict, include_text: bool = True) -> Dict:
 
 def overview(user_id: str, version_id: str, jd_text: str = "") -> Dict:
     document = _document(_version(user_id, version_id))
-    evaluation = analysis.evaluate(document.to_text(), jd_text or None)
+    evaluation = analysis.evaluate(document.scoring_text(), jd_text or None)
     requirements = analysis.match_requirements(evaluation, jd_text) if jd_text else []
     job = evaluation["scores"]["job_match"]
     return {"ats_score": evaluation["scores"]["overall_score"],
@@ -65,11 +65,11 @@ def overview(user_id: str, version_id: str, jd_text: str = "") -> Dict:
             "recommendations": analysis.recommendations(document, evaluation, requirements)}
 
 
-def create_original(user_id: str, resume_text: str, name: str = "Original") -> str:
-    document = parse_document(resume_text)
+def create_original(user_id: str, resume_text: str, name: str = "Original", document: Optional[ResumeDocument] = None) -> str:
+    document = document or parse_document(resume_text)
     if not document.sections:
         raise DecisionError("The resume has no text to optimize")
-    evaluation = analysis.evaluate(document.to_text())
+    evaluation = analysis.evaluate(document.scoring_text())
     version_id = _new_id()
     get_store().insert(VERSIONS, version_id, user_id, {
         "name": name[:120] or "Original", "target_role": "", "target_company": "", "mode": None,

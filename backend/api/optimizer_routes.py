@@ -15,6 +15,7 @@ from backend.services.optimizer.document import OperationError, StaleOperationEr
 from backend.services.optimizer.rules import ACTIONS
 from backend.services.optimizer.store import StoreError
 from backend.services import career
+from backend.services.optimizer import builder
 from backend.services.optimizer import blank_template as blank_template_module
 from backend.services.optimizer.document import place_links
 from backend.services.resume_parser import (FileParsingError, FileValidationError,
@@ -25,7 +26,7 @@ logger = logging.getLogger("ats_resume_scorer")
 # First match wins, so subclasses come before their bases.
 ERRORS = ((service.NotFound, 404), (service.Conflict, 409), (StaleOperationError, 409),
           (OperationError, 422), (service.DecisionError, 422), (FileValidationError, 400),
-          (FileParsingError, 422), (export.ExportError, 500), (StoreError, 503), (ValueError, 422))
+          (FileParsingError, 422), (export.PdfUnavailable, 503), (export.ExportError, 500), (StoreError, 503), (ValueError, 422))
 
 
 class ControlledErrorRoute(APIRoute):
@@ -105,6 +106,17 @@ def analyze(resume: UploadFile = File(...), job_description: str = Form("", max_
             **service.overview(user_id, version_id, job_description.strip())}
 
 
+@router.post("/build", status_code=201, dependencies=[limit("heavy")])
+def build_resume(body: builder.BuilderInput, name: str = "Built resume", user_id: str = Depends(get_current_user)):
+    """Save a resume typed into the builder as a new version; nothing is generated."""
+    found = builder.problems(body)
+    if found:
+        raise HTTPException(status_code=422, detail=" ".join(found))
+    version_id = service.create_original(user_id, "", f"Built: {body.name}"[:120], builder.build(body))
+    return {"version": service.get_version(user_id, version_id),
+            **service.overview(user_id, version_id, "")}
+
+
 @router.post("/suggestions", status_code=201, dependencies=[limit("ai")])
 def create_suggestions(body: SuggestionsRequest, user_id: str = Depends(get_current_user)):
     preferences = body.model_dump(include={"target_role", "target_company", "summary_style", "extra_facts"})
@@ -166,7 +178,7 @@ def compare(base: str = Query(max_length=64), other: str = Query(max_length=64),
 
 @router.get("/blank-template", dependencies=[limit("heavy")])
 def blank_template(format: Literal["pdf", "docx"] = "pdf",
-                   template: Literal["classic", "compact"] = "classic",
+                   template: Literal["classic", "compact", "minimal", "modern"] = "classic",
                    user_id: str = Depends(get_current_user)):
     document = blank_template_module.BLANK
     if format == "pdf":
@@ -180,7 +192,7 @@ def blank_template(format: Literal["pdf", "docx"] = "pdf",
 
 @router.get("/versions/{version_id}/export", dependencies=[limit("heavy")])
 def export_version(version_id: str, format: Literal["pdf", "docx"] = "pdf",
-                   template: Literal["classic", "compact"] = "classic",
+                   template: Literal["classic", "compact", "minimal", "modern"] = "classic",
                    user_id: str = Depends(get_current_user)):
     _, document = service.document_of(user_id, version_id)
     if format == "pdf":

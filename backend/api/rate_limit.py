@@ -15,7 +15,8 @@ from backend.api.auth import get_current_user
 
 WINDOW_SECONDS = 60.0
 # bucket: (environment variable, default requests per minute). 0 turns a limit off.
-LIMITS = {"ai": ("RATE_LIMIT_AI", 20), "heavy": ("RATE_LIMIT_HEAVY", 30)}
+LIMITS = {"ai": ("RATE_LIMIT_AI", 20), "heavy": ("RATE_LIMIT_HEAVY", 30),
+          "autosave": ("RATE_LIMIT_AUTOSAVE", 120)}
 
 _hits = {}
 _lock = threading.Lock()

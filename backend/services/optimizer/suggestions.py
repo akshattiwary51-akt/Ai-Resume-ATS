@@ -112,7 +112,7 @@ def generate(document: ResumeDocument, mode: str, jd_text: str = "", preferences
     jd_terms = jd_terminology(jd_text)
     # Balanced mode spells out the standard name; keyword mode uses the JD's wording.
     terms = jd_terms if mode == "keyword" else {name: name for name in jd_terms if len(name) < 20}
-    evaluation = evaluate(document.to_text(), jd_text or None)
+    evaluation = evaluate(document.scoring_text(), jd_text or None)
     suggestions: List[Dict] = []
     statements: List[Tuple[str, int, int, str]] = []
     seen_sections: Dict[str, int] = {}

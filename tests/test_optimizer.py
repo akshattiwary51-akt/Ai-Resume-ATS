@@ -484,7 +484,7 @@ def test_pdf_hyperlinks_move_to_the_header_without_repeats():
     assert place_links("Priya Sharma", "") == "Priya Sharma"
 
 
-def test_storage_errors_name_the_status(monkeypatch):
+def test_missing_tables_give_a_setup_message_and_log_the_detail(monkeypatch, caplog):
     import httpx
     from backend.services.optimizer import store
 
@@ -492,5 +492,8 @@ def test_storage_errors_name_the_status(monkeypatch):
         raise httpx.HTTPStatusError("x", request=httpx.Request(method, url), response=httpx.Response(404))
 
     monkeypatch.setattr(store.httpx, "request", fake)
-    with pytest.raises(store.StoreError, match="404.*001_resume_optimizer"):
+    with pytest.raises(store.SchemaMissingError) as caught:
         store.SupabaseStore("https://x.supabase.co", "k").list("resume_versions", "u")
+    # Users see only the setup instruction; the table and status are for the operator's log.
+    assert "RESUME_BUILDER_DATABASE_SETUP" in str(caught.value) and "resume_versions" not in str(caught.value)
+    assert "resume_versions" in caplog.text and "status=404" in caplog.text

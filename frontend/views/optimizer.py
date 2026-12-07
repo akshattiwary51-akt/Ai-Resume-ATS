@@ -82,7 +82,10 @@ def _setup(status, versions):
     elif versions:
         labels = {f"{v['name']} · {v['created_at'][:16].replace('T', ' ')} · {v['version_id'][:6]}":
                   v["version_id"] for v in versions}
-        version_id = labels[st.selectbox("Saved version", list(labels))]
+        pick = st.session_state.pop("opt_pick", None)       # set by the Resume Builder
+        if pick:
+            st.session_state["opt_saved"] = next((k for k, v in labels.items() if v == pick), next(iter(labels)))
+        version_id = labels[st.selectbox("Saved version", list(labels), key="opt_saved")]
     else:
         st.info("No saved versions yet. Upload a file first.")
 

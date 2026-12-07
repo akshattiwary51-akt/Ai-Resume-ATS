@@ -6,6 +6,7 @@ otherwise a local SQLite file for development. Every read and write is filtered
 by user_id.
 """
 import json
+import logging
 import os
 import sqlite3
 from contextlib import closing
@@ -17,12 +18,23 @@ import httpx
 
 from backend.core import config
 
-VERSIONS, SESSIONS = "resume_versions", "optimization_sessions"
+logger = logging.getLogger(__name__)
+
+VERSIONS, SESSIONS, DRAFTS = "resume_versions", "optimization_sessions", "resume_drafts"
 _TABLES = (VERSIONS, SESSIONS)
+REQUIRED_TABLES = (VERSIONS, SESSIONS, DRAFTS)
+SETUP_MESSAGE = ("Resume Builder storage is not set up. An administrator must run the database migrations "
+                 "listed in docs/RESUME_BUILDER_DATABASE_SETUP.md.")
+DRAFT_COLUMNS = ("id", "user_id", "base_version_id", "client_key", "name", "data", "revision", "status",
+                 "finalized_version_id", "created_at", "updated_at", "last_autosave_at")
 
 
 class StoreError(RuntimeError):
     pass
+
+
+class SchemaMissingError(StoreError):
+    """A required table or column does not exist: a migration has not been applied."""
 
 
 def _now() -> str:
@@ -38,6 +50,13 @@ class SQLiteStore:
                 db.execute(f"create table if not exists {table} (id text primary key, user_id text not null, "
                            "parent_id text, applied integer not null default 0, data text not null, "
                            "created_at text not null)")
+            db.execute("create table if not exists resume_drafts (id text primary key, user_id text not null, "
+                       "base_version_id text, client_key text, name text not null, data text not null, "
+                       "revision integer not null default 1, status text not null default 'active', "
+                       "finalized_version_id text, created_at text not null, updated_at text not null, "
+                       "last_autosave_at text)")
+            db.execute("create unique index if not exists resume_drafts_key on resume_drafts (user_id, client_key) "
+                       "where client_key is not null")
 
     def _connect(self):
         return sqlite3.connect(self.path, timeout=10)
@@ -57,11 +76,71 @@ class SQLiteStore:
             row = db.execute(f"select * from {table} where id=? and user_id=?", (record_id, user_id)).fetchone()
         return self._record(row) if row else None
 
-    def list(self, table, user_id) -> List[Dict]:
+    def list(self, table, user_id, limit: int = 200, offset: int = 0) -> List[Dict]:
         with closing(self._connect()) as db:
-            rows = db.execute(f"select * from {table} where user_id=? order by created_at desc limit 200",
-                              (user_id,)).fetchall()
+            rows = db.execute(f"select * from {table} where user_id=? order by created_at desc, id limit ? offset ?",
+                              (user_id, limit, offset)).fetchall()
         return [self._record(r) for r in rows]
+
+    # ----- drafts
+    @staticmethod
+    def _draft(row) -> Dict:
+        draft = dict(zip(DRAFT_COLUMNS, row))
+        draft["data"] = json.loads(draft["data"])
+        return draft
+
+    def draft_insert(self, draft: Dict) -> None:
+        values = [json.dumps(draft[c]) if c == "data" else draft.get(c) for c in DRAFT_COLUMNS]
+        with closing(self._connect()) as db, db:
+            db.execute(f"insert into resume_drafts ({','.join(DRAFT_COLUMNS)}) values ({','.join('?' * len(DRAFT_COLUMNS))})",
+                       values)
+
+    def draft_get(self, draft_id, user_id) -> Optional[Dict]:
+        with closing(self._connect()) as db:
+            row = db.execute(f"select {','.join(DRAFT_COLUMNS)} from resume_drafts where id=? and user_id=?",
+                             (draft_id, user_id)).fetchone()
+        return self._draft(row) if row else None
+
+    def draft_by_key(self, user_id, client_key) -> Optional[Dict]:
+        with closing(self._connect()) as db:
+            row = db.execute(f"select {','.join(DRAFT_COLUMNS)} from resume_drafts where user_id=? and client_key=?",
+                             (user_id, client_key)).fetchone()
+        return self._draft(row) if row else None
+
+    def draft_list(self, user_id, status="active", limit=50, offset=0, base_version_id=None) -> List[Dict]:
+        sql, args = "select {} from resume_drafts where user_id=? and status=?", [user_id, status]
+        if base_version_id:
+            sql, args = sql + " and base_version_id=?", args + [base_version_id]
+        with closing(self._connect()) as db:
+            rows = db.execute(sql.format(",".join(DRAFT_COLUMNS)) + " order by updated_at desc, id limit ? offset ?",
+                              args + [limit, offset]).fetchall()
+        return [self._draft(r) for r in rows]
+
+    def draft_update(self, draft_id, user_id, expected_revision, fields: Dict, status="active") -> Optional[Dict]:
+        """Apply fields only if the revision and status still match. None means it did not match."""
+        fields = {**fields, "revision": expected_revision + 1}
+        names = list(fields)
+        values = [json.dumps(fields[n]) if n == "data" else fields[n] for n in names]
+        with closing(self._connect()) as db, db:
+            cursor = db.execute(
+                f"update resume_drafts set {','.join(n + '=?' for n in names)} "
+                "where id=? and user_id=? and revision=? and status=?",
+                values + [draft_id, user_id, expected_revision, status])
+            if cursor.rowcount != 1:
+                return None
+        return self.draft_get(draft_id, user_id)
+
+    def draft_delete(self, draft_id, user_id) -> bool:
+        with closing(self._connect()) as db, db:
+            return db.execute("delete from resume_drafts where id=? and user_id=?", (draft_id, user_id)).rowcount == 1
+
+    def draft_count(self, user_id) -> int:
+        with closing(self._connect()) as db:
+            return db.execute("select count(*) from resume_drafts where user_id=? and status='active'",
+                              (user_id,)).fetchone()[0]
+
+    def missing_tables(self) -> List[str]:
+        return []
 
     def update(self, table, record_id, user_id, data):
         with closing(self._connect()) as db, db:
@@ -92,6 +171,14 @@ class SupabaseStore:
             return response.json() if response.content else []
         except httpx.HTTPStatusError as exc:
             code = exc.response.status_code
+            try:
+                detail = exc.response.json().get("code", "")
+            except ValueError:
+                detail = ""
+            # Operators need the table and error code; ordinary users only get the setup message.
+            logger.error("Supabase %s on %s failed: status=%s code=%s", method, table, code, detail)
+            if code == 404 or detail in ("PGRST205", "42P01", "42703", "PGRST204"):
+                raise SchemaMissingError(SETUP_MESSAGE) from exc
             hint = {401: "the key was rejected; use the service-role key as SUPABASE_KEY",
                     403: "access was refused; use the service-role key as SUPABASE_KEY",
                     404: "a table is missing; run supabase/migrations/001_resume_optimizer.sql"}.get(
@@ -108,9 +195,50 @@ class SupabaseStore:
         rows = self._call("GET", table, params={"id": f"eq.{record_id}", "user_id": f"eq.{user_id}"})
         return rows[0] if rows else None
 
-    def list(self, table, user_id):
-        return self._call("GET", table, params={"user_id": f"eq.{user_id}", "order": "created_at.desc",
-                                                "limit": "200"})
+    def list(self, table, user_id, limit: int = 200, offset: int = 0):
+        return self._call("GET", table, params={"user_id": f"eq.{user_id}", "order": "created_at.desc,id.asc",
+                                                "limit": str(limit), "offset": str(offset)})
+
+    # ----- drafts
+    def draft_insert(self, draft: Dict) -> None:
+        self._call("POST", DRAFTS, json={c: draft.get(c) for c in DRAFT_COLUMNS})
+
+    def draft_get(self, draft_id, user_id):
+        rows = self._call("GET", DRAFTS, params={"id": f"eq.{draft_id}", "user_id": f"eq.{user_id}"})
+        return rows[0] if rows else None
+
+    def draft_by_key(self, user_id, client_key):
+        rows = self._call("GET", DRAFTS, params={"user_id": f"eq.{user_id}", "client_key": f"eq.{client_key}"})
+        return rows[0] if rows else None
+
+    def draft_list(self, user_id, status="active", limit=50, offset=0, base_version_id=None):
+        params = {"user_id": f"eq.{user_id}", "status": f"eq.{status}", "order": "updated_at.desc,id.asc",
+                  "limit": str(limit), "offset": str(offset)}
+        if base_version_id:
+            params["base_version_id"] = f"eq.{base_version_id}"
+        return self._call("GET", DRAFTS, params=params)
+
+    def draft_update(self, draft_id, user_id, expected_revision, fields, status="active"):
+        rows = self._call("PATCH", DRAFTS, params={
+            "id": f"eq.{draft_id}", "user_id": f"eq.{user_id}", "revision": f"eq.{expected_revision}",
+            "status": f"eq.{status}"}, json={**fields, "revision": expected_revision + 1})
+        return rows[0] if rows else None
+
+    def draft_delete(self, draft_id, user_id) -> bool:
+        return bool(self._call("DELETE", DRAFTS, params={"id": f"eq.{draft_id}", "user_id": f"eq.{user_id}"}))
+
+    def draft_count(self, user_id) -> int:
+        return len(self._call("GET", DRAFTS, params={"user_id": f"eq.{user_id}", "status": "eq.active",
+                                                     "select": "id", "limit": "1000"}))
+
+    def missing_tables(self) -> List[str]:
+        missing = []
+        for table in REQUIRED_TABLES:
+            try:
+                self._call("GET", table, params={"select": "id", "limit": "1"})
+            except SchemaMissingError:
+                missing.append(table)
+        return missing
 
     def update(self, table, record_id, user_id, data):
         self._call("PATCH", table, params={"id": f"eq.{record_id}", "user_id": f"eq.{user_id}"}, json={"data": data})
