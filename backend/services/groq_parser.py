@@ -128,17 +128,10 @@ Job Description Text:
 # ── LLM Call ──
 
 def _call_groq(client, system_prompt: str, user_prompt: str) -> str:
-    """Make a chat completion request to Groq."""
-    response = client.chat.completions.create(
-        model=GROQ_MODEL,
-        messages=[
-            {'role': 'system', 'content': system_prompt},
-            {'role': 'user', 'content': user_prompt},
-        ],
-        temperature=0.0,
-        max_tokens=4096,
-    )
-    return response.choices[0].message.content.strip()
+    """Make a chat completion request to Groq (bounded retries, safe errors)."""
+    from backend.services.groq_provider import GroqProvider
+    return GroqProvider(lambda: client, model=GROQ_MODEL).complete(
+        system_prompt, user_prompt, max_tokens=4096, operation="parse")
 
 
 def _try_parse_json(text: str) -> Optional[dict]:

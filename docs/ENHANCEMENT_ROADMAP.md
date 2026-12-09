@@ -12,9 +12,9 @@ Only rows marked Done are implemented.
 | F. Career assistance | Career Tools screen and role suggestions | Ground interview questions in the JD |
 | G. Dashboard | Metrics and charts from stored history | Navigation items from the spec (library, comparison, settings), theming |
 | H. Persistence | Migrations for optimizer and analyses; history paging | Run both migrations on a real database; history search |
-| I. Security | Partly done (per-user rate limits) | Shared limit store for several servers, retention policy, HTML escaping in UI |
-| J. Testing | Partly done | Authorization, encrypted PDF coverage review, persistence tests |
+| I. Security | Done for one machine (see docs/SECURITY_AND_RETENTION.md) | Redis-style store for several machines; schedule the purge |
+| J. Testing | Authorization, isolation, encrypted PDF, retention tests added | Run live Supabase/Groq/Windows checks (2.1 test report) |
 | K. CCA documents | Not started | Write after features settle, from actual results |
 | L. README and deployment | Deployment guide and secrets example done | Screenshots |
 
-**Suggested order:** J → K, L.
+**Suggested order:** K, L.

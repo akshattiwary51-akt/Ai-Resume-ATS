@@ -125,3 +125,33 @@ def test_history_screen_pages_through_older_analyses(monkeypatch):
     next(b for b in app_test.button if b.label.startswith("Older")).click().run()
     app_test.run()   # older Streamlit test runners keep stale elements after st.rerun
     assert not app_test.exception and len(app_test.expander) == 5
+
+
+def test_shared_sqlite_store_is_enforced_across_processes(monkeypatch, tmp_path):
+    """Two independent processes (simulated by a subprocess) share one budget."""
+    import subprocess
+    import sys
+    db = tmp_path / "limits.db"
+    monkeypatch.setenv("RATE_LIMIT_STORE", f"sqlite:{db}")
+    monkeypatch.setenv("RATE_LIMIT_AI", "3")
+    alice = client_for("alice")
+    assert [interview(alice).status_code for _ in range(2)] == [200, 200]
+    code = (
+        "import os\n"
+        "from fastapi.testclient import TestClient\n"
+        "from backend.main import app\n"
+        "from backend.api.auth import get_current_user\n"
+        "app.dependency_overrides[get_current_user] = lambda: 'alice'\n"
+        "c = TestClient(app)\n"
+        "print([c.post('/api/v1/interview-prep', json={'skills': ['Python']}).status_code for _ in range(2)])\n")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120,
+                         env={**__import__("os").environ}).stdout
+    assert out.strip().endswith("[200, 429]"), out   # one request left in the shared budget, then blocked
+    assert interview(alice).status_code == 429       # the parent sees the other process's request
+
+
+def test_broken_shared_store_does_not_block_requests(monkeypatch, tmp_path):
+    monkeypatch.setenv("RATE_LIMIT_STORE", f"sqlite:{tmp_path}")   # a directory: cannot be opened
+    monkeypatch.setenv("RATE_LIMIT_AI", "1")
+    client = client_for("alice")
+    assert [interview(client).status_code for _ in range(3)] == [200, 200, 200]

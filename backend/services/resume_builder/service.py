@@ -56,8 +56,9 @@ def status() -> Dict:
     except Exception:
         return {"ready": False, "message": "Resume storage cannot be reached right now."}
     if missing:
-        from backend.services.optimizer.store import SETUP_MESSAGE, logger
-        logger.error("Resume Builder migrations missing; absent tables: %s", ", ".join(missing))
+        from backend.services.optimizer.store import SETUP_MESSAGE, TABLE_MIGRATION, logger
+        logger.error("Resume Builder migrations missing; absent tables: %s; run: %s", ", ".join(missing),
+                     ", ".join(sorted({TABLE_MIGRATION.get(t, t) for t in missing})))
         return {"ready": False, "message": SETUP_MESSAGE}
     from backend.services.optimizer import export
     return {"ready": True, "message": "", "limits": schema.limits(),
@@ -73,7 +74,20 @@ def _draft_view(draft: Dict, include_data: bool = True) -> Dict:
     if include_data:
         view["data"] = draft["data"]
         view["issues"] = schema.issues(schema.BuilderResume.model_validate(draft["data"]))
+        base = _text_only_base(draft)
+        if base is not None:
+            view["recovery"] = render.recovery_report(base, schema.BuilderResume.model_validate(draft["data"]))
     return view
+
+
+def _text_only_base(draft: Dict):
+    """The text-only version this draft was recovered from, as a document, if it was."""
+    if not draft.get("base_version_id"):
+        return None
+    record = get_store().get(VERSIONS, draft["base_version_id"], draft["user_id"])
+    if not record or record["data"].get("builder"):
+        return None
+    return _document(record)
 
 
 def _draft(user_id: str, draft_id: str) -> Dict:
@@ -179,7 +193,8 @@ def _resume_view(record: Dict, by_id: Dict[str, Dict]) -> Dict:
 
 
 def _insert_version(user_id: str, parent_id: Optional[str], name: str, document: ResumeDocument,
-                    builder_data: Optional[Dict], change_summary: str, source: str, target_role: str = "") -> str:
+                    builder_data: Optional[Dict], change_summary: str, source: str, target_role: str = "",
+                    recovered: bool = False) -> str:
     evaluation = analysis.evaluate(document.scoring_text())
     version_id = uuid.uuid4().hex
     now = _now()
@@ -187,13 +202,20 @@ def _insert_version(user_id: str, parent_id: Optional[str], name: str, document:
         "name": _name(name, "Resume"), "target_role": target_role[:120], "target_company": "", "mode": None,
         "approved_changes": [], "ats_score": evaluation["scores"]["overall_score"], "job_match_score": None,
         "job_description": "", "document": document.model_dump(), "builder": builder_data,
-        "change_summary": change_summary[:300], "status": "final", "source": source, "updated_at": now},
+        "change_summary": change_summary[:300], "status": "final", "source": source, "updated_at": now,
+        "structure": "structured" if builder_data else "text_only",
+        "structure_origin": "recovered_from_text_and_approved" if recovered else "entered_or_copied",
+        "source_version_id": parent_id},
         parent_id=parent_id)
     return version_id
 
 
+class RecoveryReviewRequired(Conflict):
+    pass
+
+
 def finalize(user_id: str, draft_id: str, revision: int, name: Optional[str] = None,
-             change_summary: str = "", target_role: str = "") -> Dict:
+             change_summary: str = "", target_role: str = "", approve_recovery: bool = False) -> Dict:
     """Turn a draft into a new version. The parent (the version the draft was opened from) is untouched."""
     draft = _draft(user_id, draft_id)
     if draft["status"] != "active":
@@ -205,13 +227,17 @@ def finalize(user_id: str, draft_id: str, revision: int, name: Optional[str] = N
     resume = schema.BuilderResume.model_validate(draft["data"])
     if errors := schema.blocking(schema.issues(resume)):
         raise InvalidResume(errors)
+    recovered = _text_only_base(draft) is not None
+    if recovered and not approve_recovery:
+        raise RecoveryReviewRequired("This resume was rebuilt from plain text. Review the recovered sections "
+                                     "and confirm before saving it as a version.")
     document = render.to_document(resume)
     if not document.sections:
         raise InvalidResume([{"path": "resume", "message": "The resume has no content to save.", "severity": "error"}])
     parent = draft["base_version_id"] if draft["base_version_id"] and get_store().get(VERSIONS, draft["base_version_id"], user_id) else None
     version_id = _insert_version(user_id, parent, name or draft["name"], document, resume.model_dump(mode="json"),
                                  change_summary or ("Created in Resume Builder" if not parent else "Edited in Resume Builder"),
-                                 "builder", target_role)
+                                 "builder", target_role, recovered=recovered)
     done = get_store().draft_update(draft_id, user_id, revision,
                                     {"status": "finalized", "finalized_version_id": version_id, "updated_at": _now()})
     if not done:                         # another finalize won: remove ours so there is exactly one version

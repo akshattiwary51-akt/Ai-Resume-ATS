@@ -23,6 +23,9 @@ logger = logging.getLogger(__name__)
 VERSIONS, SESSIONS, DRAFTS = "resume_versions", "optimization_sessions", "resume_drafts"
 _TABLES = (VERSIONS, SESSIONS)
 REQUIRED_TABLES = (VERSIONS, SESSIONS, DRAFTS)
+# Which migration creates each table: written to the server log (never shown to users) when one is missing.
+TABLE_MIGRATION = {VERSIONS: "001_resume_optimizer.sql", SESSIONS: "001_resume_optimizer.sql",
+                   DRAFTS: "003_resume_builder_v2.sql"}
 SETUP_MESSAGE = ("Resume Builder storage is not set up. An administrator must run the database migrations "
                  "listed in docs/RESUME_BUILDER_DATABASE_SETUP.md.")
 DRAFT_COLUMNS = ("id", "user_id", "base_version_id", "client_key", "name", "data", "revision", "status",
@@ -178,6 +181,8 @@ class SupabaseStore:
             # Operators need the table and error code; ordinary users only get the setup message.
             logger.error("Supabase %s on %s failed: status=%s code=%s", method, table, code, detail)
             if code == 404 or detail in ("PGRST205", "42P01", "42703", "PGRST204"):
+                logger.error("Schema missing for table %s: run supabase/migrations/%s (order: 001, 002, 003, 004)",
+                             table, TABLE_MIGRATION.get(table, "the matching migration"))
                 raise SchemaMissingError(SETUP_MESSAGE) from exc
             hint = {401: "the key was rejected; use the service-role key as SUPABASE_KEY",
                     403: "access was refused; use the service-role key as SUPABASE_KEY",

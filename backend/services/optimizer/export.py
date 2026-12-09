@@ -6,6 +6,7 @@ import html
 import io
 import re
 import zipfile
+from xml.etree import ElementTree
 from typing import Dict
 
 from backend.services.optimizer.document import ResumeDocument
@@ -202,10 +203,13 @@ def validate_docx(data: bytes, document: ResumeDocument) -> Dict[str, int]:
             if package.testzip() is not None:
                 raise ExportError("The DOCX package is corrupt")
             names = set(package.namelist())
+            for part in names:
+                if part.endswith((".xml", ".rels")):
+                    ElementTree.fromstring(package.read(part))  # every XML part must be well formed
         if not {"[Content_Types].xml", "word/document.xml", "word/styles.xml"} <= names:
             raise ExportError("The DOCX package is missing required parts")
         reopened = Document(io.BytesIO(data))
-    except (zipfile.BadZipFile, KeyError, ValueError) as exc:
+    except (zipfile.BadZipFile, KeyError, ValueError, ElementTree.ParseError) as exc:
         raise ExportError("The generated DOCX could not be reopened") from exc
     if reopened.tables:
         raise ExportError("The DOCX contains a table; the ATS layouts are table-free")
@@ -215,5 +219,9 @@ def validate_docx(data: bytes, document: ResumeDocument) -> Dict[str, int]:
     bullets = sum(p.style.name == "List Bullet" for p in paragraphs)
     if headings != sum(k in ("name", "heading") for k, _ in blocks) or bullets != sum(k == "bullet" for k, _ in blocks):
         raise ExportError("The DOCX heading or bullet structure does not match the resume")
+    expected = [text for kind, text in blocks if kind in ("name", "heading")]
+    found = [p.text for p in paragraphs if p.style.name.startswith(("Heading", "Title"))]
+    if found != expected:
+        raise ExportError("The DOCX headings (including custom sections) or their order changed")
     _verify("\n".join(p.text for p in paragraphs), document)
     return {"paragraphs": len(paragraphs), "headings": headings, "bullets": bullets}

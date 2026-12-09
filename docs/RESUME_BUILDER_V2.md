@@ -45,3 +45,24 @@ Errors: 409 `revision_conflict` (with `current_revision`), 422 `invalid_resume` 
 
 ## Date rules
 Precision is kept: year, month and year, exact date, or written text (kept as typed, not checked). Years 1900-2100. An end before its start is an error; "currently here" removes the end date; a future start is a warning; expected graduation is separate from the end date; an impossible day (31 February) is an error; an unknown date is allowed. Legacy free text such as "Jan 2023" is parsed when possible, otherwise kept as text.
+
+
+## Offline drafts and sync (2.1)
+
+Edits are written to the browser's IndexedDB (per signed-in user) before anything is sent, and queued in an
+outbox with an idempotency `client_key`. After a refresh, a closed tab or a browser restart the draft is restored
+and the outbox is replayed when the backend is reachable. Each save carries the revision it was based on; if the
+server copy moved on (another device) the conflict is merged per section and anything ambiguous is shown for review
+instead of being overwritten. Signing out clears the local copy. Limitation: Streamlit needs its websocket, so the
+page itself cannot be *opened* with no connection at all; drafts survive and sync once it returns.
+
+## Custom sections, structure and recovery (2.1)
+Custom sections are analysed by the ATS scorer (keyword-based heuristics, see `analysis_text.py`). The structured
+resume is kept through optimization (AI suggestions are mapped line-to-field; composite lines that cannot be mapped
+safely are skipped and counted, never guessed). A legacy text-only resume is rebuilt with `approve_recovery`
+(HTTP 409 `recovery_review_required` until the user confirms).
+
+## Groq provider (2.1)
+`backend/services/groq_provider.py`: key from `GROQ_API_KEY` only, model from `GROQ_MODEL`, bounded retries,
+`retry-after` honoured but capped, one JSON repair attempt, metadata-only logs, deterministic fallbacks in callers.
+Small operations send just the bullet, not the resume.

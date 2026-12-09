@@ -7,11 +7,13 @@ st.text, never as Markdown or HTML. Nothing is generated: the resume contains on
 import copy
 import datetime
 import time
+import uuid
 
 import requests
 import streamlit as st
 
 from frontend.services import api_client, builder_model as bm, builder_sync as sync_lib
+from frontend.views import offline_ui
 from frontend.views.scorer import _show_backend_error
 
 MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
@@ -348,16 +350,71 @@ def _status_line(sync, data, name):
 
 
 def _conflict_box(sync):
-    if not sync["conflict"]:
+    """Both copies are kept until the person decides: nothing is overwritten silently."""
+    ss = st.session_state
+    ss["bd_conflict_drawn"] = sync["conflict"]
+    if sync["conflict"] is None:
         return
-    st.error("This draft was changed in another tab or on another device. Choose which copy to keep.")
-    cols = st.columns(2)
-    if cols[0].button("Load the latest saved copy (discard what is on this page)", key="bd_load_latest"):
-        draft = _call("GET", f"drafts/{sync['draft_id']}")
-        _open(draft["data"], sync_lib.from_draft(draft), draft["name"])
+    st.error("This draft changed somewhere else (another tab or device, or it was deleted). Your copy and the "
+             "saved copy are both being kept. Choose what to do.")
+    if sync["conflict"] == -1:                                   # the server copy no longer exists
+        cols = st.columns(2)
+        if cols[0].button("Save my copy as a new draft", key="bd_recreate", type="primary"):
+            sync_lib.recreate(sync)
+            st.rerun()
+        with cols[1].popover("Discard my copy"):
+            st.warning("This deletes your unsynchronised changes from this device.")
+            if st.button("Yes, discard", key="bd_discard"):
+                offline_ui.forget(sync)
+                _leave()
+                st.rerun()
+        return
+    try:
+        server = _call("GET", f"drafts/{sync['draft_id']}")
+    except requests.RequestException as exc:
+        _show_backend_error(exc)
+        return
+    mine = ss["bd"]
+    parts = bm.diff_sections(mine, server["data"])
+    st.caption(f"Saved copy: revision {server['revision']}, last saved {str(server.get('updated_at', ''))[:16].replace('T', ' ')}.")
+    choices = {}
+    if not parts:
+        st.info("The two copies have the same content. Only the name or revision differs.")
+    for part in parts:
+        with st.container(border=True):
+            st.markdown(f"**{part['title']}**")
+            cols = st.columns(2)
+            choices[part["key"]] = "mine" if cols[0].radio(
+                "Use", ["Mine", "Saved copy"], key=f"bd_choice_{part['key']}", horizontal=True,
+                label_visibility="collapsed") == "Mine" else "theirs"
+            with cols[1].expander("Compare"):
+                theirs = server["data"]
+                get = (lambda d: next((x for x in d.get("custom_sections", []) if x["id"] == part["key"]), None)
+                       if part["key"] not in bm.PARTS + ["layout"] else
+                       ([d.get("section_order"), d.get("hidden_sections")] if part["key"] == "layout"
+                        else d.get(part["key"])))
+                st.caption("Mine")
+                st.json(get(mine), expanded=False)
+                st.caption("Saved copy")
+                st.json(get(theirs), expanded=False)
+    cols = st.columns(3)
+    if cols[0].button("Apply my choices", key="bd_apply_merge", type="primary"):
+        merged = bm.merge_sections(mine, server["data"], choices)
+        sync_lib.resolve_with(sync, merged, ss["bd_name"], server)
+        ss["bd"], ss["bd_gen"] = bm_normalise(merged), ss.get("bd_gen", 0) + 1
         st.rerun()
-    if cols[1].button("Keep what is on this page (overwrite the saved copy)", key="bd_keep_mine", type="primary"):
-        sync_lib.keep_mine(sync)
+    if cols[1].button("Keep all of mine (overwrite saved copy)", key="bd_keep_mine"):
+        sync_lib.keep_mine(sync, server["revision"])
+        st.rerun()
+    if cols[2].button("Keep both: save mine as a separate draft", key="bd_keep_both"):
+        try:
+            _call("POST", "drafts", json={"data": mine, "name": f"{ss['bd_name']} (my changes)"[:200],
+                                          "client_key": uuid.uuid4().hex})
+        except requests.RequestException as exc:
+            _show_backend_error(exc)
+            return
+        offline_ui.forget(sync)
+        _open(server["data"], sync_lib.from_draft(server), server["name"])
         st.rerun()
 
 
@@ -380,7 +437,13 @@ def _autosave_fragment():
         ss["bd_sync"].update(status="Save failed", message="The draft could not be saved.")
     if ss["bd_sync"]["draft_id"] and st.query_params.get("draft") != ss["bd_sync"]["draft_id"]:
         st.query_params["draft"] = ss["bd_sync"]["draft_id"]
+    offline_ui.mirror(ss["bd_sync"], ss["bd"], ss["bd_name"])
+    if ss["bd_sync"]["conflict"] != ss.get("bd_conflict_drawn"):
+        st.rerun(scope="app")                         # found during a background save: draw the choices now
     _status_line(ss["bd_sync"], ss["bd"], ss["bd_name"])
+    if ss["bd_sync"]["status"] == "Save failed" and not ss["bd_sync"]["conflict"] and ss["bd_sync"]["outbox"]:
+        if st.button("Retry now", key="bd_retry"):
+            sync_lib.retry_now(ss["bd_sync"])
 
 
 def _preview(data):
@@ -407,6 +470,29 @@ def _issues(issues):
     return errors
 
 
+def _recovery_box(sync):
+    """For a resume rebuilt from plain text: show what is uncertain and require approval.
+    Returns None if no review is needed, else whether the person approved."""
+    if not sync["base_version_id"] or not sync["draft_id"]:
+        return None
+    try:
+        view = _call("GET", f"drafts/{sync['draft_id']}")
+    except requests.RequestException:
+        return None
+    report = view.get("recovery")
+    if report is None:
+        return None
+    st.warning(report["note"])
+    for item in report["uncertain"]:
+        st.caption(f"Uncertain · {item['section']}: {item['reason']}")
+    if report["changed_lines"]:
+        with st.expander(f"{len(report['changed_lines'])} line(s) that do not match the original word for word"):
+            for line in report["changed_lines"]:
+                st.text(f"{line['line']}  [missing: {', '.join(line['missing_words'])}]")
+    return st.checkbox("I have reviewed the recovered sections and want to save this version",
+                       key=_k("approve_recovery"))
+
+
 def _save_version(data):
     ss = st.session_state
     sync = ss["bd_sync"]
@@ -421,7 +507,9 @@ def _save_version(data):
         _show_backend_error(exc)
         return
     blocking = _issues(issues)
-    if st.button("Save as new version", type="primary", disabled=bool(blocking), key=_k("finalize")):
+    approve = _recovery_box(sync)
+    if st.button("Save as new version", type="primary", disabled=bool(blocking) or approve is False,
+                 key=_k("finalize")):
         ss["bd_name"] = name or ss["bd_name"]
         if not _flush():
             st.error(sync["message"] or "Your draft could not be saved first, so no version was made.")
@@ -429,13 +517,33 @@ def _save_version(data):
         try:
             result = _call("POST", f"drafts/{sync['draft_id']}/finalize",
                            json={"revision": sync["revision"], "name": name, "change_summary": summary,
-                                 "target_role": role})
+                                 "target_role": role, "approve_recovery": bool(approve)})
         except requests.RequestException as exc:
             _show_backend_error(exc)
             return
+        offline_ui.forget(sync)
         _leave()
         ss["bd_result"] = result["version"]
         st.rerun()
+
+
+def _local_controls(sync, data):
+    with st.expander("Offline copy on this device"):
+        offline_ui.privacy_notice()
+        st.caption(f"Changes waiting to be sent: {sync_lib.pending(sync)}"
+                   + (f" · last synchronised {str(sync['synced_at'])[:16].replace('T', ' ')}" if sync["synced_at"] else ""))
+        if st.session_state.get("ofl_error"):
+            st.warning(st.session_state["ofl_error"])
+        if not st.session_state.get("ofl_online", True):
+            st.warning("Your browser reports that it is offline.")
+        offline_ui.retention_picker()
+        unsynced = sync_lib.is_dirty(sync, data, st.session_state["bd_name"]) or bool(sync["outbox"])
+        with st.popover("Delete this local copy"):
+            st.warning("Your unsynchronised changes would be lost." if unsynced
+                       else "The server copy is not affected.")
+            if st.button("Delete local copy", key="bd_del_local"):
+                offline_ui.forget(sync, data, st.session_state["bd_name"])
+                st.rerun()
 
 
 def _editor():
@@ -459,6 +567,7 @@ def _editor():
             ss.pop("bd_confirm_leave")
             _leave()
             st.rerun()
+    ss["bd_conflict_drawn"] = sync["conflict"]        # what this run is about to draw
     _autosave_fragment()
     _conflict_box(sync)
     view = st.radio("View", VIEWS, horizontal=True, key="bd_view", label_visibility="collapsed")
@@ -477,6 +586,8 @@ def _editor():
         _save_version(data)
     # After the widgets have written their values: this is when the content last changed.
     sync_lib.observe(sync, data, ss["bd_name"], time.time())
+    offline_ui.mirror(sync, data, ss["bd_name"])
+    _local_controls(sync, data)
 
 
 # ------------------------------------------------------------------ library
@@ -560,6 +671,29 @@ def _resume_card(resume, status):
                     _show_backend_error(exc)
 
 
+def _delete_draft(draft_id):
+    """Delete a draft and its local copies. If the server cannot be reached the deletion is kept and sent later."""
+    ss, bridge = st.session_state, offline_ui.bridge()
+    for record in [r for r in (ss.get("ofl_records") or []) if r.get("draft_id") == draft_id]:
+        bridge.delete(record["local_id"])
+    try:
+        _call("DELETE", f"drafts/{draft_id}")
+    except requests.HTTPError as exc:
+        if exc.response is None or exc.response.status_code != 404:
+            _show_backend_error(exc)
+            return
+    except requests.RequestException as exc:
+        if not _reachable_error(exc):
+            _show_backend_error(exc)
+            return
+        bridge.put({"v": 1, "kind": "delete", "local_id": f"del-{draft_id}", "draft_id": draft_id, "dirty": True,
+                    "name": "(pending deletion)", "outbox": [], "updated_at": datetime.datetime.now(
+                        datetime.timezone.utc).isoformat(), "retention_days": 0})
+        st.info("The server cannot be reached. The draft will be deleted when the connection returns.")
+        return
+    st.rerun()
+
+
 def _library(status):
     ss = st.session_state
     if ss.get("bd_notice"):
@@ -593,11 +727,7 @@ def _library(status):
         with cols[2].popover("Delete"):
             st.warning("This deletes the draft. Saved versions are not affected.")
             if st.button("Delete draft", key=f"bl_ddel_{draft['id']}"):
-                try:
-                    _call("DELETE", f"drafts/{draft['id']}")
-                    st.rerun()
-                except requests.RequestException as exc:
-                    _show_backend_error(exc)
+                _delete_draft(draft["id"])
     st.markdown("### Saved resumes")
     if not resumes:
         st.caption("No saved resumes yet.")
@@ -605,23 +735,108 @@ def _library(status):
         _resume_card(resume, status)
 
 
-def _recover():
-    """Open the draft named in the URL after a browser refresh."""
+def _reachable_error(exc) -> bool:
+    return isinstance(exc, (requests.ConnectionError, requests.Timeout))
+
+
+def _restore(record):
+    try:
+        sync, data, name = sync_lib.from_record(record)
+    except ValueError:
+        st.error("This local copy could not be read. It was not changed; you can delete it below.")
+        return False
+    _open(data, sync, name)
+    st.session_state["bd_sync"]["status"] = "Recovering draft"
+    return True
+
+
+def _local_panel():
+    """Drafts kept in this browser: restore, delete, privacy."""
+    ss = st.session_state
+    records = [r for r in (ss.get("ofl_records") or []) if r.get("kind") != "delete"]
+    waiting = [r for r in (ss.get("ofl_records") or []) if r.get("kind") == "delete"]
+    unsynced = [r for r in records if r.get("dirty")]
+    kept = [r for r in records if not r.get("dirty")]
+    if ss.get("ofl_error"):
+        st.warning(ss["ofl_error"])
+    if unsynced:
+        st.warning(f"{len(unsynced)} draft(s) on this device have changes that are not saved to your account yet. "
+                   "Restore one to continue; it synchronises as soon as the server can be reached.")
+    for record in unsynced + kept:
+        pending_count = len(record.get("outbox", []))
+        cols = st.columns([4, 1, 1])
+        cols[0].text(f"{'⚠ ' if record.get('dirty') else ''}{record.get('name', 'Untitled')} · "
+                     f"{'unsynchronised' if record.get('dirty') else 'synchronised copy'} · "
+                     f"{str(record.get('updated_at', ''))[:16].replace('T', ' ')}"
+                     + (f" · {pending_count} change(s) waiting" if pending_count else ""))
+        if cols[1].button("Restore", key=f"lc_restore_{record['local_id']}", type="primary" if record.get("dirty") else "secondary"):
+            if _restore(record):
+                st.rerun()
+        with cols[2].popover("Delete"):
+            st.warning("These changes are not saved anywhere else." if record.get("dirty")
+                       else "The saved draft on the server is not affected.")
+            sure = st.checkbox("Yes, delete this local copy", key=f"lc_sure_{record['local_id']}") if record.get("dirty") else True
+            if st.button("Delete local copy", key=f"lc_del_{record['local_id']}", disabled=not sure):
+                offline_ui.bridge().delete(record["local_id"])
+                ss["ofl_records"] = [r for r in ss["ofl_records"] if r.get("local_id") != record["local_id"]]
+                st.rerun()
+    if waiting:
+        st.caption(f"{len(waiting)} deletion(s) will be sent when the server can be reached.")
+    with st.expander("Local data and privacy"):
+        offline_ui.privacy_notice()
+        offline_ui.retention_picker()
+        sure = st.checkbox("I understand this also deletes changes that are not saved to my account",
+                           key="lc_all_sure") if unsynced else True
+        if st.button("Delete all local resume data", key="lc_clear", disabled=not sure):
+            offline_ui.bridge().clear()
+            st.rerun()
+
+
+def _drain_deletes():
+    """Send deletions that could not be sent earlier."""
+    ss = st.session_state
+    for record in list(ss.get("ofl_records") or []):
+        if record.get("kind") == "delete":
+            try:
+                _call("DELETE", f"drafts/{record['draft_id']}")
+            except requests.HTTPError as exc:
+                if exc.response is None or exc.response.status_code != 404:
+                    continue
+            except requests.RequestException:
+                return
+            offline_ui.bridge().delete(record["local_id"])
+            ss["ofl_records"] = [r for r in ss["ofl_records"] if r.get("local_id") != record["local_id"]]
+
+
+def _recover() -> bool:
+    """Reopen a draft after a refresh or restart. The newest content wins: unsynchronised local changes
+    first, then the server copy. Returns True while still waiting for the browser."""
     ss = st.session_state
     draft_id = st.query_params.get("draft")
     if not draft_id or "bd" in ss:
-        return
+        return False
+    if not offline_ui.ready():
+        st.info("Looking for your draft…")
+        return True
+    local = [r for r in ss["ofl_records"] if r.get("draft_id") == draft_id and r.get("kind") != "delete"]
+    dirty = [r for r in local if r.get("dirty")]
+    if dirty:
+        if _restore(dirty[0]):
+            st.toast("Restored your unsynchronised changes from this device.")
+        return False
     try:
         draft = _call("GET", f"drafts/{draft_id}")
-    except requests.RequestException:
+    except requests.RequestException as exc:
+        if _reachable_error(exc) and local and _restore(local[0]):
+            return False
         st.query_params.pop("draft", None)
         st.warning("That draft could not be opened. It may have been deleted or saved as a version.")
-        return
+        return False
     sync = sync_lib.from_draft(draft)
-    sync["status"] = "Recovering draft"
     _open(draft["data"], sync, draft["name"])
-    sync["status"] = "Saved"
+    ss["bd_sync"]["status"] = "Saved"
     st.toast("Draft restored.")
+    return False
 
 
 def render():
@@ -630,12 +845,15 @@ def render():
     if not ss.get("access_token"):
         st.info("Sign in to build and save a resume.")
         return
+    reachable, status = True, None
     try:
         status = _call("GET", "status")
     except requests.RequestException as exc:
-        _show_backend_error(exc)
-        return
-    if not status["ready"]:
+        if not _reachable_error(exc):
+            _show_backend_error(exc)
+            return
+        reachable = False
+    if reachable and not status["ready"]:
         st.error(status["message"])
         st.caption("Setup steps: docs/RESUME_BUILDER_DATABASE_SETUP.md")
         if st.button("Check again", key="bl_recheck"):
@@ -643,9 +861,22 @@ def render():
         return
     st.caption("Enter your own details. Everything you type is saved automatically as a draft. The builder "
                "arranges it in an ATS-readable layout and does not add anything you did not type.")
-    _recover()
+    if not reachable:
+        st.warning("The server cannot be reached right now. You can keep editing: changes stay on this device "
+                   "and are saved to your account when the connection returns.")
+    if _recover():
+        return
     if ss.get("bd_mode") == "editor" and "bd" in ss:
         _editor()
-    else:
-        ss["bd_mode"] = "library"
-        _library(status)
+        return
+    ss["bd_mode"] = "library"
+    if offline_ui.ready():
+        _local_panel()
+        if reachable:
+            _drain_deletes()
+    if not reachable:
+        if st.button("➕ Start a new resume (offline)", type="primary", key="bl_new_offline"):
+            _open(bm.blank(), sync_lib.new_sync())
+            st.rerun()
+        return
+    _library(status)

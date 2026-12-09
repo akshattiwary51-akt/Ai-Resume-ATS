@@ -115,7 +115,11 @@ with st.sidebar:
     if st.session_state.access_token:
         # Signed-in state: show email + sign-out button.
         st.caption(f"Signed in as **{st.session_state.user_email}**")
+        from frontend.views import offline_ui
         if supabase_client.is_configured() and st.button("Sign out", use_container_width=True):
+            offline_ui.begin_sign_out()          # warns first if unsynchronised drafts exist on this device
+            st.rerun()
+        if st.session_state.get("signout") and offline_ui.sign_out_panel():
             supabase_client.sign_out()
             for k in ("access_token", "refresh_token", "user_id", "user_email"):
                 st.session_state[k] = None
@@ -216,3 +220,9 @@ elif st.session_state.current_view == 'resources':
     # Import and render resources page
     from frontend.views import resources
     resources.render()
+
+
+# Browser-local draft store (invisible). Last, so anything queued during this run is written immediately.
+with st.sidebar:
+    from frontend.views import offline_ui
+    offline_ui.pump()

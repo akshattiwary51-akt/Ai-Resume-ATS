@@ -15,7 +15,7 @@ from backend.services.resume_builder import schema, service
 logger = logging.getLogger("ats_resume_scorer")
 
 # First match wins: subclasses before their bases.
-ERRORS = ((service.RevisionConflict, 409), (service.InvalidResume, 422), (optimizer_service.NotFound, 404),
+ERRORS = ((service.RevisionConflict, 409), (service.RecoveryReviewRequired, 409), (service.InvalidResume, 422), (optimizer_service.NotFound, 404),
           (optimizer_service.Conflict, 409), (optimizer_service.DecisionError, 422),
           (SchemaMissingError, 503), (StoreError, 503), (ValueError, 422))
 
@@ -25,6 +25,8 @@ def _detail(exc: Exception):
         return {"code": "revision_conflict", "message": str(exc), "current_revision": exc.current_revision}
     if isinstance(exc, service.InvalidResume):
         return {"code": "invalid_resume", "message": str(exc), "issues": exc.issues}
+    if isinstance(exc, service.RecoveryReviewRequired):
+        return {"code": "recovery_review_required", "message": str(exc)}
     if isinstance(exc, SchemaMissingError):
         return {"code": "schema_missing", "message": str(exc)}
     return str(exc)
@@ -76,6 +78,7 @@ class Finalize(BaseModel):
     name: Optional[str] = Field(None, max_length=200)
     change_summary: str = Field("", max_length=300)
     target_role: str = Field("", max_length=120)
+    approve_recovery: bool = False
 
 
 class Rename(BaseModel):
@@ -136,7 +139,8 @@ def preview_draft(draft_id: str, user_id: str = Depends(get_current_user)):
 
 @router.post("/drafts/{draft_id}/finalize", status_code=201, dependencies=[limit("heavy")])
 def finalize_draft(draft_id: str, body: Finalize, user_id: str = Depends(get_current_user)):
-    return service.finalize(user_id, draft_id, body.revision, body.name, body.change_summary, body.target_role)
+    return service.finalize(user_id, draft_id, body.revision, body.name, body.change_summary, body.target_role,
+                            body.approve_recovery)
 
 
 @router.get("/resumes")

@@ -5,7 +5,7 @@ from typing import Dict, List, Optional
 
 from backend.services.optimizer import analysis, suggestions
 from backend.services.optimizer.document import (
-    Operation, ResumeDocument, apply_operations, parse_document,
+    Operation, OperationError, ResumeDocument, apply_operations, parse_document,
 )
 from backend.services.optimizer.fact_guard import check_facts
 from backend.services.optimizer.store import SESSIONS, VERSIONS, get_store
@@ -41,13 +41,29 @@ def _session(user_id: str, session_id: str) -> Dict:
     return record
 
 
+def _builder(version: Dict):
+    """The structured resume of a version, or None for text-only (uploaded, legacy) versions."""
+    data = version["data"].get("builder")
+    if not data:
+        return None
+    from backend.services.resume_builder.schema import BuilderResume
+    return BuilderResume.model_validate(data)
+
+
 def _document(version: Dict) -> ResumeDocument:
+    """Plain text is derived from the structured data whenever there is any; the stored copy is only
+    used for versions that have no structure."""
+    resume = _builder(version)
+    if resume is not None:
+        from backend.services.resume_builder import render
+        return render.to_document(resume)
     return ResumeDocument.model_validate(version["data"]["document"])
 
 
 def version_view(record: Dict, include_text: bool = True) -> Dict:
-    data = {k: v for k, v in record["data"].items() if k not in ("document", "job_description")}
-    data.update(version_id=record["id"], parent_id=record["parent_id"], created_at=record["created_at"])
+    data = {k: v for k, v in record["data"].items() if k not in ("document", "job_description", "builder")}
+    data.update(version_id=record["id"], parent_id=record["parent_id"], created_at=record["created_at"],
+                structure="structured" if record["data"].get("builder") else "text_only")
     if include_text:
         data["text"] = _document(record).to_text()
         data["job_description"] = record["data"].get("job_description", "")
@@ -100,8 +116,10 @@ def parent_of(user_id: str, version_id: str) -> Dict:
 
 def create_session(user_id: str, version_id: str, mode: str, jd_text: str, preferences: Dict,
                    use_ai: bool) -> Dict:
-    document = _document(_version(user_id, version_id))
+    record = _version(user_id, version_id)
+    document = _document(record)
     result = suggestions.generate(document, mode, jd_text, preferences, use_ai)
+    result["skipped_unmapped"] = _attach_targets(_builder(record), result["suggestions"])
     session_id = _new_id()
     get_store().insert(SESSIONS, session_id, user_id, {
         "version_id": version_id, "mode": mode, "job_description": jd_text,
@@ -110,6 +128,29 @@ def create_session(user_id: str, version_id: str, mode: str, jd_text: str, prefe
         "suggestions": result["suggestions"], "decisions": []}, parent_id=version_id)
     return {"session_id": session_id, "version_id": version_id, "mode": mode,
             **result, **overview(user_id, version_id, jd_text)}
+
+
+def _attach_targets(resume, items: List[Dict]) -> int:
+    """For structured versions, tie each suggestion to the section/entry/field it edits, and drop the ones
+    that could only be applied by rewriting several fields as text. Returns how many were dropped."""
+    if resume is None:
+        return 0
+    from backend.services.resume_builder import render, structured_edit
+    document, refs = render.to_document_with_refs(resume)
+    lookup = structured_edit.targets(resume, document, refs)
+    kept, dropped = [], 0
+    for item in items:
+        op = Operation.model_validate(item["operation"])
+        try:
+            structured_edit.apply(resume, [op])
+        except (OperationError, structured_edit.StructureMismatch):
+            dropped += 1
+            continue
+        ref = lookup.get((op.section, op.section_index, op.line_index)) if op.type in ("replace_line", "remove_line") else None
+        item["target"] = structured_edit.describe(ref)
+        kept.append(item)
+    items[:] = kept
+    return dropped
 
 
 def regenerate(user_id: str, session_id: str, suggestion_id: str, action: str, user_facts: str,
@@ -182,6 +223,19 @@ def apply(user_id: str, session_id: str, decisions: List[Dict], version_name: st
     record, data, base, operations, changed = _prepare(user_id, session_id, decisions)
     if not operations:
         raise DecisionError("No suggestion was accepted, so there is nothing to apply")
+    source = _version(user_id, data["version_id"])
+    resume, structure, note = _builder(source), "text_only", ""
+    new_resume = None
+    if resume is not None:
+        from backend.services.resume_builder import structured_edit
+        try:
+            new_resume, changed = structured_edit.apply(resume, operations)
+            structure = "structured"
+        except structured_edit.StructureMismatch:
+            # Never lose the edit and never pretend the structure survived: save text and say so.
+            structure, note = "text_only", "The structure could not be kept for this change; saved as text."
+        except OperationError as exc:
+            raise DecisionError(str(exc))
     store = get_store()
     if record["applied"] or not store.set_applied(SESSIONS, session_id, user_id, True):
         raise Conflict("This session was already applied")
@@ -189,13 +243,27 @@ def apply(user_id: str, session_id: str, decisions: List[Dict], version_name: st
         comparison = analysis.compare(base, changed, data["job_description"] or None)
         version_id = _new_id()
         name = version_name.strip() or f"{data['target_role'] or 'Optimized'} resume"
+        by_id = {s["id"]: s for s in data["suggestions"]}
+        now = datetime.now(timezone.utc).isoformat()
+        accepted = [{"section": o.section, "type": o.type, "before": o.original,
+                     "after": "" if o.type == "remove_line" else o.new_text,
+                     "target": by_id.get(o.op_id, {}).get("target")} for o in operations]
+        rejected = [{"section": by_id[d["suggestion_id"]]["section"], "before": by_id[d["suggestion_id"]]["original"],
+                     "proposed": by_id[d["suggestion_id"]]["proposed"]}
+                    for d in decisions if d["decision"] == "reject" and d["suggestion_id"] in by_id]
         store.insert(VERSIONS, version_id, user_id, {
             "name": name[:120], "target_role": data["target_role"], "target_company": data["target_company"],
             "mode": data["mode"], "job_description": data["job_description"],
-            "approved_changes": [{"section": o.section, "type": o.type, "before": o.original,
-                                  "after": "" if o.type == "remove_line" else o.new_text} for o in operations],
+            "approved_changes": accepted, "rejected_changes": rejected,
             "ats_score": comparison["ats_after"], "job_match_score": comparison["job_after"],
-            "document": changed.model_dump()}, parent_id=data["version_id"])
+            "document": changed.model_dump(),
+            "builder": new_resume.model_dump(mode="json") if new_resume is not None else None,
+            "structure": structure, "structure_note": note, "source": "optimizer",
+            "source_version_id": data["version_id"], "updated_at": now,
+            "change_summary": f"Optimized ({data['mode']}): {len(operations)} change(s) accepted",
+            "status": "final",
+            "optimization": {"session_id": session_id, "mode": data["mode"], "applied_at": now}},
+            parent_id=data["version_id"])
     except Exception:
         store.set_applied(SESSIONS, session_id, user_id, False)     # roll back
         raise

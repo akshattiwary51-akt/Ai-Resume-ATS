@@ -7,7 +7,8 @@ from typing import Dict, List, Optional
 
 from pydantic import BaseModel, ValidationError
 
-from backend.services.groq_parser import GROQ_MODEL, _get_client, _try_parse_json
+from backend.services.groq_parser import GROQ_MODEL, _get_client, _try_parse_json  # noqa: F401
+from backend.services.groq_provider import GroqProvider, ProviderError as GroqProviderError
 
 logger = logging.getLogger("ats_resume_scorer")
 
@@ -46,27 +47,12 @@ def is_available() -> bool:
 
 
 def rewrite_items(items: List[Dict], instruction: str, sleep=time.sleep) -> Dict[str, Rewrite]:
-    client = _get_client()
-    if client is None:
-        raise ProviderError("No generative AI provider is configured")
-    if hasattr(client, "with_options"):
-        client = client.with_options(timeout=TIMEOUT_SECONDS, max_retries=0)
+    provider = GroqProvider(lambda: _get_client(), model=GROQ_MODEL, timeout=TIMEOUT_SECONDS,
+                            max_attempts=MAX_ATTEMPTS, sleep=sleep)
     payload = json.dumps({"instruction": instruction, "items": items}, ensure_ascii=False)
-    for attempt in range(1, MAX_ATTEMPTS + 1):
-        try:
-            response = client.chat.completions.create(
-                model=GROQ_MODEL, temperature=0.0, max_tokens=1500,
-                messages=[{"role": "system", "content": SYSTEM_PROMPT},
-                          {"role": "user", "content": payload}])
-            parsed = Rewrites.model_validate(_try_parse_json(response.choices[0].message.content or "") or {})
-            return {item.id: item for item in parsed.items}
-        except ValidationError:
-            error = "invalid response"
-        except Exception as exc:
-            error = type(exc).__name__
-            if error not in TRANSIENT:
-                break
-        logger.warning("Optimizer AI attempt %d failed: %s", attempt, error)
-        if attempt < MAX_ATTEMPTS:
-            sleep(2 ** (attempt - 1))
-    raise ProviderError("The AI provider did not return a usable answer")
+    try:
+        parsed = provider.complete_model(SYSTEM_PROMPT, payload, Rewrites, max_tokens=1500,
+                                         operation="optimizer_rewrite")
+    except GroqProviderError as exc:
+        raise ProviderError(str(exc)) from None
+    return {item.id: item for item in parsed.items}

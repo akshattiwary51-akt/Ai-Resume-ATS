@@ -1,0 +1,104 @@
+<!doctype html>
+<html><head><meta charset="utf-8"></head>
+<body style="margin:0">
+<!--
+  Resume Builder offline store (Streamlit custom component, no build step).
+  Keeps resume drafts in this browser's IndexedDB so unsynchronised edits survive a closed tab or a restart.
+  It stores only what Python hands it. Python never gives it sign-in tokens or keys.
+  Records are keyed "<user hash>:<local id>", so two people on one browser never see each other's drafts.
+  Protocol: Python sends {command: {id, op, user, ...}}; this answers once per id with
+  {id, ok, data, online, error}. Commands: put, get, list, delete, clear, clear_synced, purge.
+-->
+<script>
+(function () {
+  var DB = "resume-builder-offline", STORE = "drafts", lastId = null, db = null;
+  function post(type, payload) {
+    window.parent.postMessage(Object.assign({isStreamlitMessage: true, type: type}, payload || {}), "*");
+  }
+  function open() {
+    return new Promise(function (resolve, reject) {
+      if (db) { return resolve(db); }
+      var req = indexedDB.open(DB, 1);
+      req.onupgradeneeded = function () { req.result.createObjectStore(STORE, {keyPath: "key"}); };
+      req.onsuccess = function () { db = req.result; resolve(db); };
+      req.onerror = function () { reject(req.error || new Error("IndexedDB unavailable")); };
+    });
+  }
+  function run(mode, fn) {
+    return open().then(function (d) {
+      return new Promise(function (resolve, reject) {
+        var tx = d.transaction(STORE, mode), store = tx.objectStore(STORE), out;
+        out = fn(store);
+        tx.oncomplete = function () { resolve(out && out.result !== undefined ? out.result : null); };
+        tx.onerror = tx.onabort = function () { reject(tx.error || new Error("transaction failed")); };
+      });
+    });
+  }
+  function mine(user) {
+    return run("readonly", function (s) { return s.getAll(); }).then(function (all) {
+      return (all || []).filter(function (r) { return r.key.indexOf(user + ":") === 0; });
+    });
+  }
+  var ops = {
+    put: function (c) {
+      return run("readwrite", function (s) { return s.put({key: c.user + ":" + c.record.local_id, record: c.record}); })
+        .then(function () { return true; });
+    },
+    get: function (c) {
+      return run("readonly", function (s) { return s.get(c.user + ":" + c.local_id); })
+        .then(function (r) { return r ? r.record : null; });
+    },
+    list: function (c) {
+      return mine(c.user).then(function (rows) { return rows.map(function (r) { return r.record; }); });
+    },
+    delete: function (c) {
+      return run("readwrite", function (s) { return s.delete(c.user + ":" + c.local_id); }).then(function () { return true; });
+    },
+    clear: function (c) {
+      return mine(c.user).then(function (rows) {
+        return run("readwrite", function (s) { rows.forEach(function (r) { s.delete(r.key); }); });
+      }).then(function () { return true; });
+    },
+    clear_synced: function (c) {     // sign-out: drop everything that is already on the server, keep unsynced work
+      return mine(c.user).then(function (rows) {
+        var gone = rows.filter(function (r) { return !r.record.dirty && r.record.synced_at; });
+        return run("readwrite", function (s) { gone.forEach(function (r) { s.delete(r.key); }); })
+          .then(function () { return gone.length; });
+      });
+    },
+    purge: function (c) {            // only records that are fully synchronised and older than their retention
+      var now = Date.now();
+      return mine(c.user).then(function (rows) {
+        var gone = rows.filter(function (r) {
+          var rec = r.record;
+          if (rec.dirty || !rec.synced_at) { return false; }
+          return now - Date.parse(rec.synced_at) > (rec.retention_days || 0) * 86400000;
+        });
+        return run("readwrite", function (s) { gone.forEach(function (r) { s.delete(r.key); }); })
+          .then(function () { return gone.length; });
+      });
+    }
+  };
+  function handle(cmd) {
+    if (!cmd || !cmd.id || cmd.id === lastId) { return; }          // answer each command exactly once
+    lastId = cmd.id;
+    var fn = ops[cmd.op];
+    var done = fn ? fn(cmd) : Promise.reject(new Error("unknown command"));
+    done.then(function (data) {
+      post("streamlit:setComponentValue", {dataType: "json", value: {id: cmd.id, ok: true, data: data, online: navigator.onLine}});
+    }, function (err) {
+      post("streamlit:setComponentValue", {dataType: "json", value: {id: cmd.id, ok: false, data: null,
+        error: String(err && err.message || err), online: navigator.onLine}});
+    });
+  }
+  window.addEventListener("message", function (event) {
+    if (event.data && event.data.type === "streamlit:render") {
+      post("streamlit:setFrameHeight", {height: 0});
+      handle((event.data.args || {}).command);
+    }
+  });
+  post("streamlit:componentReady", {apiVersion: 1});
+  post("streamlit:setFrameHeight", {height: 0});
+})();
+</script>
+</body></html>

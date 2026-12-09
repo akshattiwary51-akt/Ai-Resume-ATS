@@ -161,6 +161,30 @@ def test_content_typed_during_a_save_stays_unsaved():
 
 # ------------------------------------------------------------------ the screen
 
+class FakeBrowser:
+    """Stands in for the page's IndexedDB: answers each command once and keeps records across 'refreshes'."""
+
+    def __init__(self):
+        self.db, self.seen, self.last = {}, set(), None
+
+    def __call__(self, command):
+        if command and command["id"] not in self.seen:
+            self.seen.add(command["id"])
+            op, user, data = command["op"], command["user"], True
+            if op == "put":
+                self.db[(user, command["record"]["local_id"])] = command["record"]
+            elif op == "delete":
+                self.db.pop((user, command["local_id"]), None)
+            elif op in ("clear", "clear_synced"):
+                self.db = {k: v for k, v in self.db.items() if k[0] != user or (op == "clear_synced" and v.get("dirty"))}
+            elif op == "list":
+                data = [v for k, v in self.db.items() if k[0] == user]
+            elif op == "purge":
+                data = 0
+            self.last = {"id": command["id"], "ok": True, "data": data, "online": True}
+        return self.last
+
+
 class Screen:
     """AppTest wrapper whose backend is the real FastAPI app."""
 
@@ -168,6 +192,7 @@ class Screen:
         app.dependency_overrides[get_current_user] = lambda: user
         self.client = TestClient(app)
         self.clock = [1000.0]
+        self.browser = FakeBrowser()
         self.fail = None
         monkeypatch.setattr(view, "time", types.SimpleNamespace(time=lambda: self.clock[0]))
         monkeypatch.setattr(api_client, "builder", self._builder)
@@ -189,10 +214,13 @@ class Screen:
     def start(self):
         def page():
             import streamlit as st
-            from frontend.views import builder
+            from frontend.views import builder, offline_ui
             st.session_state["access_token"] = "t"
             builder.render()
-        self.at = AppTest.from_function(page, default_timeout=30).run()
+            offline_ui.pump()
+        self.at = AppTest.from_function(page, default_timeout=30)
+        self.at.session_state["ofl_send_override"] = self.browser
+        self.at.run()
         assert not self.at.exception
         return self
 
@@ -254,12 +282,16 @@ def test_typing_autosaves_a_draft_and_it_survives_a_page_refresh(monkeypatch):
     refreshed.client = screen.client
     def page():
         import streamlit as st
-        from frontend.views import builder
+        from frontend.views import builder, offline_ui
         st.session_state["access_token"] = "t"
         builder.render()
+        offline_ui.pump()
     refreshed.at = AppTest.from_function(page, default_timeout=30)
+    refreshed.at.session_state["ofl_send_override"] = screen.browser          # same browser, same IndexedDB
     refreshed.at.query_params["draft"] = draft_id
     refreshed.at.run()
+    for _ in range(3):                      # the browser's answers re-run the page, as they do for real
+        refreshed.at.run()
     assert not refreshed.at.exception
     assert refreshed.at.text_input(key=refreshed.key("contact", "name")).value == "Priya Sharma"
 
@@ -374,3 +406,78 @@ def test_optimize_hands_the_saved_version_to_the_optimizer(monkeypatch):
     screen.press("Optimize")
     assert screen.at.session_state["current_view"] == "optimizer"
     assert screen.at.session_state["opt_pick"] == done["version"]["version_id"]
+
+
+# ------------------------------------------------------------ offline recovery and legacy review (screen)
+
+def test_typing_is_mirrored_to_the_browser_store_and_a_dirty_copy_is_offered_after_a_restart(monkeypatch):
+    from frontend.services import builder_sync as sl
+    screen = Screen(monkeypatch).start().press("➕ Start a new resume")
+    screen.fail = ("POST", requests.ConnectionError("down"))
+    screen.at.text_input(key=screen.key("contact", "name")).set_value("Priya Sharma").run()
+    screen.at.run()                                         # the browser's reply re-runs the page
+    screen.tick(5)
+    records = [r for r in screen.browser.db.values()]
+    assert len(records) == 1 and records[0]["dirty"] and records[0]["data"]["contact"]["name"] == "Priya Sharma"
+    assert "token" not in str(records[0]).lower() and records[0]["outbox"][0]["type"] == "create"
+
+    # New browser session, same browser storage, server back.
+    again = Screen(monkeypatch)
+    again.browser = screen.browser
+    again.start()
+    for _ in range(3):
+        again.at.run()
+    assert any("not saved to your account yet" in w.value for w in again.at.warning)
+    again.press("Restore")
+    assert again.at.session_state["bd"]["contact"]["name"] == "Priya Sharma"
+    again.tick(5)
+    again.tick(5)
+    assert len(again.drafts()) == 1 and "Saved" in again.status_text()
+    assert again.drafts()[0]["name"]
+
+
+def test_screen_stays_usable_and_keeps_edits_when_the_server_is_unreachable(monkeypatch):
+    screen = Screen(monkeypatch)
+    real = screen._builder
+
+    def down(method, path, token, timeout=60, **kw):
+        raise requests.ConnectionError("down")
+    monkeypatch.setattr(api_client, "builder", down)
+    screen.start()
+    assert any("cannot be reached" in w.value for w in screen.at.warning)
+    screen.press("➕ Start a new resume (offline)")
+    screen.at.text_input(key=screen.key("contact", "name")).set_value("Offline Person").run()
+    assert screen.at.session_state["bd"]["contact"]["name"] == "Offline Person" and not screen.at.exception
+    screen.tick(5)
+    assert "Offline changes pending" in screen.status_text()
+    monkeypatch.setattr(api_client, "builder", real)
+    screen.tick(30)
+    screen.tick(30)
+    assert len(screen.drafts()) == 1 and "Saved" in screen.status_text()
+
+
+def test_deleting_the_local_copy_keeps_it_deleted_and_leaves_the_server_draft(monkeypatch):
+    screen = Screen(monkeypatch).start().press("➕ Start a new resume")
+    screen.at.text_input(key=screen.key("contact", "name")).set_value("Priya").run()
+    screen.at.run()
+    screen.tick(5)
+    assert len(screen.browser.db) == 1 and len(screen.drafts()) == 1
+    screen.press("Delete local copy")
+    screen.at.run()
+    screen.tick(5)
+    assert len(screen.browser.db) == 0 and len(screen.drafts()) == 1
+
+
+def test_a_resume_rebuilt_from_text_needs_the_reviewed_box_ticked_before_it_can_be_saved(monkeypatch):
+    from backend.services.optimizer import service as optimizer_service
+    screen = Screen(monkeypatch)
+    optimizer_service.create_original("alice", "Priya Sharma\nExperience\nHackathons\n- Won a hackathon\n", "Upload")
+    screen.start()
+    screen.press("Edit")
+    screen.at.radio(key="bd_view").set_value("Save version").run()
+    assert any("rebuilt from plain text" in w.value or "reconstructed" in w.value for w in screen.at.warning)
+    save = screen.button("Save as new version")
+    assert save.disabled
+    next(c for c in screen.at.checkbox if "reviewed the recovered" in c.label).check().run()
+    screen.press("Save as new version")
+    assert any("version" in s.value for s in screen.at.success)

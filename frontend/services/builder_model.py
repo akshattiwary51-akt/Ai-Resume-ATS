@@ -92,3 +92,48 @@ def section_title(data: Dict[str, Any], section_id: str) -> str:
         return TITLES[section_id]
     section = next((s for s in data["custom_sections"] if s["id"] == section_id), None)
     return (section["title"] if section else "") or "Untitled section"
+
+
+# ---------------------------------------------------------------- conflict resolution by section
+
+PARTS = ["contact", "summary", "skills", "experience", "projects", "education", "certifications"]
+
+
+def diff_sections(mine: Dict[str, Any], theirs: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The parts of the resume that differ between two copies: standard sections, 'layout' (order and
+    hidden sections) and each custom section by id."""
+    out = []
+    for key in PARTS:
+        if canonical(mine.get(key)) != canonical(theirs.get(key)):
+            out.append({"key": key, "title": TITLES.get(key, "Contact")})
+    if canonical([mine.get("section_order"), mine.get("hidden_sections")]) != \
+            canonical([theirs.get("section_order"), theirs.get("hidden_sections")]):
+        out.append({"key": "layout", "title": "Section order and visibility"})
+    mine_c = {s["id"]: s for s in mine.get("custom_sections", [])}
+    theirs_c = {s["id"]: s for s in theirs.get("custom_sections", [])}
+    for sid in list(mine_c) + [i for i in theirs_c if i not in mine_c]:
+        if canonical(mine_c.get(sid)) != canonical(theirs_c.get(sid)):
+            title = (mine_c.get(sid) or theirs_c.get(sid))["title"] or "Untitled section"
+            out.append({"key": sid, "title": f"{title} (additional section)"})
+    return out
+
+
+def merge_sections(mine: Dict[str, Any], theirs: Dict[str, Any], choices: Dict[str, str]) -> Dict[str, Any]:
+    """Start from my copy; for each part where choices[key] == 'theirs', take the saved copy's version."""
+    merged = copy.deepcopy(mine)
+    for key in PARTS:
+        if choices.get(key) == "theirs":
+            merged[key] = copy.deepcopy(theirs.get(key))
+    if choices.get("layout") == "theirs":
+        merged["section_order"] = copy.deepcopy(theirs.get("section_order"))
+        merged["hidden_sections"] = copy.deepcopy(theirs.get("hidden_sections"))
+    mine_c = {s["id"]: s for s in mine.get("custom_sections", [])}
+    theirs_c = {s["id"]: s for s in theirs.get("custom_sections", [])}
+    result = {}
+    for sid in list(mine_c) + [i for i in theirs_c if i not in mine_c]:
+        side = theirs_c if choices.get(sid) == "theirs" else mine_c
+        if sid in side:
+            result[sid] = copy.deepcopy(side[sid])
+    merged["custom_sections"] = list(result.values())
+    merged["section_order"] = all_sections(merged)
+    return merged

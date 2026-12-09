@@ -13,6 +13,7 @@ class Section(BaseModel):
     name: str                 # canonical name, or "header" for text before any heading
     heading: str = ""         # heading exactly as written
     lines: List[str] = []
+    style: str = ""           # custom sections: "text", "bullets" or "records" (how lines are structured)
 
 
 class ResumeDocument(BaseModel):
@@ -27,10 +28,14 @@ class ResumeDocument(BaseModel):
         return "\n\n".join(blocks)
 
     def scoring_text(self) -> str:
-        """Text used for ATS scoring. Additional (custom) sections are left out: their titles and
-        organisation names are not evidence of skills, and an unknown heading would otherwise be
-        merged into the section above it."""
-        return ResumeDocument(sections=[s for s in self.sections if s.name != "custom"]).to_text()
+        """Text used for ATS scoring: standard sections as written, plus the content (not the titles,
+        organisations or dates) of custom sections, placed under a heading the scorer understands."""
+        from backend.services.optimizer.analysis_text import build
+        return build(self)[0]
+
+    def analysis_report(self) -> dict:
+        from backend.services.optimizer.analysis_text import build
+        return build(self)[1]
 
     def find(self, name: str, index: int = 0) -> Optional[Section]:
         matches = [s for s in self.sections if s.name == name]

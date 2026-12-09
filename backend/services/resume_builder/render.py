@@ -1,6 +1,6 @@
 """BuilderResume -> ResumeDocument (what exports, scoring and the optimizer use), and back."""
 import re
-from typing import List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from backend.services.optimizer.document import ResumeDocument, Section
 from backend.services.resume_builder.schema import (
@@ -45,87 +45,134 @@ def _paren(text: str) -> str:
     return f" ({text})" if text else ""
 
 
-def _bullets(items: List[str]) -> List[str]:
-    return [f"- {t}" for t in (one_line(i) for i in items) if t]
-
-
 def _join(*parts: str, sep: str = ", ") -> str:
     return sep.join(p for p in (one_line(x) for x in parts) if p)
 
 
-def _custom_lines(section: CustomSection) -> List[str]:
+# Every rendered line carries a reference to the field it came from (or None if it cannot be edited as
+# one line). The optimizer uses it to apply approved edits to the structured data, not to plain text.
+Ref = Optional[Dict[str, Any]]
+Pairs = List[Tuple[str, Ref]]
+
+
+def _bullet_pairs(items: List[str], **where) -> Pairs:
+    out: Pairs = []
+    for i, raw in enumerate(items):
+        text = one_line(raw)
+        if text:
+            out.append((f"- {text}", {**where, "index": i}))
+    return out
+
+
+def _raw_pairs(raw: str, field: str, **where) -> Pairs:
+    out: Pairs = []
+    for i, line in enumerate(raw.splitlines()):
+        text = one_line(line)
+        if text:
+            out.append((text, {**where, "field": field, "index": i}))
+    return out
+
+
+def _head(line: str, **where) -> Tuple[str, Ref]:
+    return line, {**where, "field": "head"}
+
+
+def _custom_pairs(section: CustomSection) -> Pairs:
+    sid = section.id
     if section.type == "text":
-        return [one_line(l) for l in section.text.splitlines() if one_line(l)]
+        return _raw_pairs(section.text, "text", section=sid, entry=sid, list="custom")
     if section.type == "bullets":
-        return _bullets(section.items)
-    lines: List[str] = []
+        return _bullet_pairs(section.items, section=sid, entry=sid, list="custom", field="items")
+    out: Pairs = []
     for r in section.records:
         head = _join(r.title, r.organization) + _paren(_range(r.start, r.end, r.is_current))
         if not head.strip() and not r.description.strip():
             continue
-        lines.append(head.strip())
-        for raw in r.description.splitlines():
+        out.append((head.strip(), {"section": sid, "entry": r.id, "list": "records", "field": "head",
+                                   "custom": sid, "add_to": "description"}))
+        for i, raw in enumerate(r.description.splitlines()):
             text = one_line(re.sub(r"^\s*[-•*]\s*", "", raw))
             if text:
-                lines.append(f"- {text}" if re.match(r"^\s*[-•*]\s", raw) else text)
-    return lines
+                marked = bool(re.match(r"^\s*[-•*]\s", raw))
+                out.append((f"- {text}" if marked else text,
+                            {"section": sid, "entry": r.id, "list": "records", "field": "description",
+                             "custom": sid, "index": i, "marked": marked}))
+    return out
 
 
-def _section_lines(resume: BuilderResume, key: str) -> List[str]:
+def _entry_pairs(key: str, items, head_of, list_field: str, bullets_of) -> Pairs:
+    out: Pairs = []
+    for item in items:
+        head = head_of(item)
+        if head is None:
+            continue
+        out.append(_head(head, section=key, entry=item.id, list=key, add_to=list_field))
+        out += _bullet_pairs(bullets_of(item), section=key, entry=item.id, list=key, field=list_field)
+    return out
+
+
+def _section_pairs(resume: BuilderResume, key: str) -> Pairs:
     if key == "summary":
-        return [one_line(l) for l in resume.summary.splitlines() if one_line(l)]
+        return _raw_pairs(resume.summary, "summary", section="summary")
     if key == "skills":
         names = {one_line(s).casefold(): one_line(s) for s in reversed(resume.skills) if one_line(s)}
-        return [", ".join(list(names.values())[::-1])] if names else []
-    lines: List[str] = []
+        return [(", ".join(list(names.values())[::-1]), {"section": "skills", "field": "skills"})] if names else []
     if key == "experience":
-        for j in resume.experience:
-            head = _join(j.title, j.company, j.location) + _paren(_range(j.start, j.end, j.is_current))
-            if head.strip():
-                lines += [head] + _bullets(j.bullets)
-    elif key == "projects":
-        for p in resume.projects:
-            if one_line(p.name):
-                head = _join(p.name, _join(*p.technologies), _join(*p.links, sep=" "), sep=" | ")
-                lines += [head] + _bullets(p.bullets)
-    elif key == "education":
-        for e in resume.education:
-            head = _join(e.degree, e.school, e.location) + _paren(_range(e.start, e.end, e.is_current, e.expected))
-            if head.strip():
-                lines += [head] + _bullets(e.details)
-    elif key == "certifications":
+        return _entry_pairs(key, resume.experience, lambda j: (
+            _join(j.title, j.company, j.location) + _paren(_range(j.start, j.end, j.is_current))
+        ).strip() or None, "bullets", lambda j: j.bullets)
+    if key == "projects":
+        return _entry_pairs(key, resume.projects, lambda p: _join(
+            p.name, _join(*p.technologies), _join(*p.links, sep=" "), sep=" | ") if one_line(p.name) else None,
+            "bullets", lambda p: p.bullets)
+    if key == "education":
+        return _entry_pairs(key, resume.education, lambda e: (
+            _join(e.degree, e.school, e.location) + _paren(_range(e.start, e.end, e.is_current, e.expected))
+        ).strip() or None, "details", lambda e: e.details)
+    out: Pairs = []
+    if key == "certifications":
         for c in resume.certifications:
             if one_line(c.name):
                 issued, expires = format_date(c.issued), format_date(c.expires)
                 dates = _join(f"Issued {issued}" if issued else "", f"Expires {expires}" if expires else "")
-                lines.append(_join(c.name, c.issuer) + _paren(dates) + (f" | {one_line(c.url)}" if one_line(c.url) else ""))
-    return lines
+                out.append((_join(c.name, c.issuer) + _paren(dates)
+                            + (f" | {one_line(c.url)}" if one_line(c.url) else ""), None))
+    return out
 
 
 HEADINGS = {"summary": "Summary", "skills": "Skills", "experience": "Experience", "projects": "Projects",
             "education": "Education", "certifications": "Certifications"}
 
 
-def to_document(resume: BuilderResume) -> ResumeDocument:
-    """Visible sections in the user's order. Hidden sections stay in the data, not in the document."""
+def to_document_with_refs(resume: BuilderResume) -> Tuple[ResumeDocument, List[List[Ref]]]:
+    """Visible sections in the user's order, and for every line the structured field it came from."""
     c = resume.contact
     contact = _join(c.email, c.phone, c.location, sep=" | ")
     links = _join(*[l for l in c.links if one_line(l)], sep=" | ")
     header = [x for x in [one_line(c.name), contact, links] + [one_line(l) for l in c.extra_lines] if x]
     sections = [Section(name="header", lines=header)] if header else []
+    refs: List[List[Ref]] = [[None] * len(header)] if header else []
     by_id = {s.id: s for s in resume.custom_sections}
     for key in resume.section_order:
         if key in STANDARD:
             if key in resume.hidden_sections:
                 continue
-            lines = _section_lines(resume, key)
-            if lines:
-                sections.append(Section(name=key, heading=HEADINGS[key], lines=lines))
+            pairs = _section_pairs(resume, key)
+            if pairs:
+                sections.append(Section(name=key, heading=HEADINGS[key], lines=[l for l, _ in pairs]))
+                refs.append([r for _, r in pairs])
         elif key in by_id and by_id[key].visible and one_line(by_id[key].title):
-            lines = _custom_lines(by_id[key])
-            if lines:
-                sections.append(Section(name="custom", heading=one_line(by_id[key].title), lines=lines))
-    return ResumeDocument(sections=sections)
+            pairs = _custom_pairs(by_id[key])
+            if pairs:
+                sections.append(Section(name="custom", heading=one_line(by_id[key].title),
+                                        lines=[l for l, _ in pairs], style=by_id[key].type))
+                refs.append([r for _, r in pairs])
+    return ResumeDocument(sections=sections), refs
+
+
+def to_document(resume: BuilderResume) -> ResumeDocument:
+    """Visible sections in the user's order. Hidden sections stay in the data, not in the document."""
+    return to_document_with_refs(resume)[0]
 
 
 # ---------------------------------------------------------------- import of existing resumes
@@ -263,3 +310,53 @@ def from_document(document: ResumeDocument) -> BuilderResume:
     resume.custom_sections = customs
     resume.section_order = list(STANDARD) + [c.id for c in customs]
     return BuilderResume.model_validate(resume.model_dump())
+
+
+# ---------------------------------------------------------------- recovery of text-only resumes
+
+_FULL_MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september",
+                "october", "november", "december"]
+
+
+def _tokens(text: str) -> List[str]:
+    words = re.findall(r"[\w₹$€£+#.@/-]+", text.casefold())
+    return [w[:3] if w in _FULL_MONTHS else w for w in words if w not in ("-", "present")]
+
+
+def recovery_report(original: ResumeDocument, resume: BuilderResume) -> Dict[str, Any]:
+    """How faithful is a structure reconstructed from plain text? Lists what is uncertain and which original
+    lines are no longer reproduced word for word, so the person can review them before saving."""
+    rendered = to_document(resume)
+    available: Dict[str, int] = {}
+    for section in rendered.sections:
+        for line in section.lines:
+            for token in _tokens(line):
+                available[token] = available.get(token, 0) + 1
+    changed = []
+    for section in original.sections:
+        for line in section.lines:
+            missing = []
+            budget = dict(available)
+            for token in _tokens(line):
+                if budget.get(token, 0) > 0:
+                    budget[token] -= 1
+                else:
+                    missing.append(token)
+            if missing:
+                changed.append({"line": line[:200], "missing_words": missing[:8]})
+    uncertain = []
+    for custom in resume.custom_sections:
+        uncertain.append({"section": custom.title, "reason": "The heading was not recognised, so the section "
+                          "was kept as written under its own title."})
+    for job in resume.experience:
+        if not job.company or job.start.text or job.end.text:
+            uncertain.append({"section": "Experience", "reason": f"'{job.title or 'entry'}': company or dates "
+                              "could not be read with confidence."})
+    for school in resume.education:
+        if not school.school or school.start.text or school.end.text:
+            uncertain.append({"section": "Education", "reason": f"'{school.degree or 'entry'}': school or dates "
+                              "could not be read with confidence."})
+    if resume.contact.extra_lines:
+        uncertain.append({"section": "Contact", "reason": "Some contact lines were kept as written."})
+    return {"faithful": not changed and not uncertain, "uncertain": uncertain, "changed_lines": changed[:50],
+            "note": "This structure was reconstructed from plain text. Check every section before saving."}

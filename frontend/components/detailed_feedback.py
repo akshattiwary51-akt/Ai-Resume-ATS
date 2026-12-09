@@ -1,3 +1,4 @@
+import html
 from typing import Any, Dict, List
 
 import streamlit as st
@@ -18,8 +19,9 @@ def _group_by_severity(issues: List[Dict[str, Any]]) -> Dict[str, List[Dict[str,
 
 def _render_issue(issue: Dict[str, Any]) -> None:
     icon, text_color, bg_color = get_severity_style(issue.get("severity_level"))
-    title = issue.get("issue_title", "Untitled issue")
-    impact = issue.get("ats_impact", "")
+    # These strings can contain text taken from the resume; they go into raw HTML, so escape them.
+    title = html.escape(str(issue.get("issue_title", "Untitled issue")))
+    impact = html.escape(str(issue.get("ats_impact", "")))
     explanation = issue.get("explanation", "")
     where = issue.get("where_it_appears", "")
     how_to_fix = issue.get("how_to_fix", "")

@@ -94,6 +94,8 @@ sudo dnf install -y cairo pango gdk-pixbuf2 libffi
 sudo apt install -y libcairo2 libpango-1.0-0 libpangoft2-1.0-0 libffi-dev
 ```
 
+Windows 11: see [docs/WINDOWS_SETUP.md](docs/WINDOWS_SETUP.md) (PDF needs the GTK runtime; DOCX and everything else do not) and [docs/WINDOWS_TROUBLESHOOTING.md](docs/WINDOWS_TROUBLESHOOTING.md).
+
 ### 3. Configure environment variables
 
 Copy the template and fill in your keys:
@@ -170,3 +172,11 @@ python -m pytest tests/test_resume_parser.py tests/test_api.py -v
 - **Local Dev / Guest Mode:** When Supabase is not configured, guest mode is on by default for local testing. Once it is configured, guest mode is off unless you set `DEV_MODE=true`; never do that on a deployed server.
 - The first run downloads the Sentence Transformer model (~80 MB) if enabled; it is cached afterwards.
 - `docs/PHASE_1_AUDIT.md`, `docs/ARCHITECTURE.md`, and `docs/UPGRADE_PLAN.md` document the full architecture, bug audit, and roadmap.
+
+
+## Tests
+
+```bash
+python -m pytest tests -v        # needs no internet, Groq, Supabase or credentials
+```
+Optional markers: `groq_live`, `supabase_live`, `browser`, `word`, `windows` (see `pytest.ini` and `docs/RESUME_BUILDER_2_1_TEST_REPORT.md`).
