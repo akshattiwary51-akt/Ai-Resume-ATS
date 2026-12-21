@@ -132,7 +132,7 @@ streamlit run frontend/streamlit_app.py
 
 The app opens at `http://localhost:8501`.
 
-## Resume File Support & PDF Extraction Strategy
+## Resume File Support & PDF Extraction Strategy....
 
 ### Supported Formats
 - **PDF (`.pdf`)**: Native text extraction with multi-extractor fallback.
