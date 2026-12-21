@@ -36,7 +36,7 @@ changed. See [optimizer](docs/AI_RESUME_OPTIMIZER.md) (modes, endpoints, safety,
 [workflow](docs/OPTIMIZATION_WORKFLOW.md) and [versions](docs/RESUME_VERSIONING.md).
 With Supabase, first run `supabase/migrations/001_resume_optimizer.sql`.
 
-## What it does
+## What it does...
 
 1. Upload a resume (PDF / DOCX / TXT) and paste a job description.
 2. The backend parses the resume, extracts skills and experience, and compares them to the JD using semantic similarity.
